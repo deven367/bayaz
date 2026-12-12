@@ -28,6 +28,8 @@ uv run bayaz search "der haram"                           # Phonetic Roman Urdu 
 uv run bayaz search "चदरिया"                              # Devanagari search
 uv run bayaz search "دیر و حرم"                           # Urdu script search
 uv run bayaz channels                                     # List saved YouTube channels
+uv run bayaz sync                                         # Sync full video catalogs for all channels
+uv run bayaz stats                                        # Print archive & channel progress dashboard
 uv run bayaz yt "https://www.youtube.com/watch?v=7z9dM2E1Zl8"  # Inspect video credits & subtitles
 uv run bayaz capture                                      # Interactive terminal capture
 uv run bayaz export --format markdown                     # Readable Markdown backup

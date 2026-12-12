@@ -11,8 +11,12 @@ TABLES = (
     "person", "source", "work", "verse", "work_verse", "reading", "reading_line",
     "claim", "claim_evidence", "interpretation", "lexeme", "lexeme_alias", "sense",
     "verse_lexeme", "motif", "verse_motif", "performance", "recording", "occurrence",
-    "bookmark", "interaction_event", "daily_selection", "channel", "channel_video",
+    "bookmark", "interaction_event", "daily_selection", "channel", "channel_video", "video_inspection",
 )
+OPTIONAL_FIELDS = {
+    "channel": {"total_video_count", "last_synced_at"},
+    "channel_video": {"inspected_at", "subtitle_languages", "segment_count"},
+}
 
 
 def iter_jsonl(conn: Connection) -> Iterator[str]:
@@ -51,9 +55,12 @@ def import_jsonl(conn: Connection, content: str | Iterable[str]) -> dict[str, in
             if not isinstance(entry, dict) or not isinstance(entry.get("table"), str):
                 raise ValueError(f"Invalid record on line {line_no}")
             table, record = entry["table"], entry.get("row")
-            if table not in columns or not isinstance(record, dict) or set(record) != set(columns[table]):
+            if table not in columns or not isinstance(record, dict):
                 raise ValueError(f"Invalid table or fields on line {line_no}")
-            conn.execute(inserts[table], tuple(record[field] for field in columns[table]))
+            expected = set(columns[table])
+            if not expected.difference(OPTIONAL_FIELDS.get(table, ())) <= record.keys() <= expected:
+                raise ValueError(f"Invalid table or fields on line {line_no}")
+            conn.execute(inserts[table], tuple(record.get(field) for field in columns[table]))
             counts[table] = counts.get(table, 0) + 1
         rebuild(conn)
     return counts

@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 import unicodedata
 from urllib.parse import SplitResult, parse_qs, urlsplit
 
-from .domain.repository import timestamp_label
+from .domain import repository
 
 WATCH_URL = "https://www.youtube.com/watch?v="
 HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be"}
@@ -49,17 +49,27 @@ def channel_location(url: str) -> tuple[str, str | None]:
     return f"https://www.youtube.com{path}", channel_id
 
 
-def video_location(url: str) -> str:
-    parsed = youtube_url(url)
+def extract_video_id(url: str | None) -> str | None:
+    if not url:
+        return None
+    try:
+        parsed = youtube_url(url)
+    except ValueError:
+        return None
     parts = parsed.path.strip("/").split("/")
     video_id = ""
-    if parsed.hostname == "youtu.be" and len(parts) == 1:
-        video_id = parts[0]
+    if parsed.hostname == "youtu.be":
+        if len(parts) == 1:
+            video_id = parts[0]
     elif parts == ["watch"]:
         video_id = parse_qs(parsed.query).get("v", [""])[0]
     elif len(parts) == 2 and parts[0] in {"embed", "shorts", "live", "v"}:
         video_id = parts[1]
-    if not VIDEO_ID.fullmatch(video_id):
+    return video_id if VIDEO_ID.fullmatch(video_id) else None
+
+
+def video_location(url: str) -> str:
+    if not (video_id := extract_video_id(url)):
         raise ValueError("Enter a URL for an individual YouTube video")
     return WATCH_URL + video_id
 
@@ -131,7 +141,7 @@ def parse_vtt(vtt_text: str) -> list[dict]:
         text = " ".join(unescape(re.sub(r"<[^>]*>", "", " ".join(lines[timing_index + 1:]))).split())
         if text and end_ms >= start_ms:
             cues.append({
-                "start_ms": start_ms, "end_ms": end_ms, "timestamp_label": timestamp_label(start_ms),
+                "start_ms": start_ms, "end_ms": end_ms, "timestamp_label": repository.timestamp_label(start_ms),
                 "text": unicodedata.normalize("NFC", text),
             })
     return cues
@@ -168,7 +178,7 @@ def align_subtitles(tracks: dict[str, list[dict]], tolerance_ms: int = 1500) -> 
             segment[candidate_lang] = cue["text"]
             end = max(end, cue["end_ms"])
         segments.append({
-            "start_ms": start, "end_ms": end, "timestamp_label": timestamp_label(start), **segment,
+            "start_ms": start, "end_ms": end, "timestamp_label": repository.timestamp_label(start), **segment,
         })
     return segments
 
@@ -205,23 +215,25 @@ def inspect_video(url: str, *, runner: Runner | None = None) -> dict:
     return {
         "video_id": video_id, "url": WATCH_URL + video_id, "title": info.get("title") or video_id,
         "channel": info.get("channel") or info.get("uploader"), "channel_url": info.get("channel_url"),
-        "duration_ms": duration_ms, "duration_label": timestamp_label(duration_ms),
+        "channel_id": info.get("channel_id"),
+        "duration_ms": duration_ms, "duration_label": repository.timestamp_label(duration_ms),
         "credits": parse_description_credits(description), "description": description,
         "subtitle_languages": languages, "segments": align_subtitles(tracks),
     }
 
 
 def video_duration_label(duration_s: int | None) -> str | None:
-    return timestamp_label(duration_s * 1000 if duration_s is not None else None)
+    return repository.timestamp_label(duration_s * 1000 if duration_s is not None else None)
 
 
-def fetch_channel_videos(channel_url: str, limit: int = 20, *, runner: Runner | None = None) -> list[dict]:
+def fetch_channel_videos(channel_url: str, limit: int | None = 20, *, runner: Runner | None = None) -> list[dict]:
     url, _ = channel_location(channel_url)
-    if limit < 1:
+    if limit is not None and limit < 1:
         raise ValueError("The video limit must be at least 1")
-    data = read_metadata(runner or run_ytdlp, [
-        "--flat-playlist", "--playlist-end", str(limit), "--no-warnings", "--dump-single-json", f"{url}/videos",
-    ])
+    args = ["--flat-playlist"]
+    if limit is not None:
+        args.extend(["--playlist-end", str(limit)])
+    data = read_metadata(runner or run_ytdlp, [*args, "--no-warnings", "--dump-single-json", f"{url}/videos"])
     if not isinstance(entries := data.get("entries"), list):
         raise YouTubeError("yt-dlp did not return a YouTube channel video list.")
     videos = []

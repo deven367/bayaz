@@ -1,6 +1,11 @@
+from collections import defaultdict
+from datetime import datetime, timezone
 from sqlite3 import Connection, Row
 from typing import TypedDict
 from uuid import uuid4
+
+from .. import youtube
+from ..db import atomic
 
 
 class NotFound(LookupError):
@@ -51,14 +56,14 @@ def rows(conn: Connection, sql: str, params: tuple = ()) -> list[dict]:
 
 
 CHANNEL_SUMMARY = """
-    SELECT id, name, url, channel_id, tradition, notes,
+    SELECT id, name, url, channel_id, tradition, notes, total_video_count AS total_videos, last_synced_at,
            (SELECT count(*) FROM channel_video WHERE channel_db_id = channel.id) AS cached_video_count
     FROM channel
 """
 
 
 def list_channels(conn: Connection) -> list[dict]:
-    return rows(conn, CHANNEL_SUMMARY + " ORDER BY name COLLATE NOCASE, id")
+    return channel_stats(conn, stored_video_verses(conn), include_cache=True)
 
 
 def get_channel(conn: Connection, channel_db_id: str) -> dict:
@@ -73,30 +78,139 @@ def create_channel(
 ) -> dict | None:
     channel = conn.execute("""
         INSERT INTO channel (id, name, url, channel_id, tradition, notes) VALUES (?, ?, ?, ?, ?, ?)
-        ON CONFLICT(url) DO NOTHING RETURNING id
+        ON CONFLICT(url) DO NOTHING RETURNING id, name, url, channel_id, tradition, notes
     """, (new_id(), name, url, channel_id, tradition, notes)).fetchone()
-    return get_channel(conn, channel["id"]) if channel else None
+    return dict(channel) | {"cached_video_count": 0} if channel else None
 
 
-def cached_channel_videos(conn: Connection, channel_db_id: str, limit: int) -> list[dict]:
-    return rows(conn, """
-        SELECT video_id, title, url, duration_s FROM channel_video
-        WHERE channel_db_id = ? ORDER BY rowid LIMIT ?
-    """, (channel_db_id, limit))
+VIDEO_INSPECTION_FIELDS = """
+    coalesce(channel_video.inspected_at, video_inspection.inspected_at) AS inspected_at,
+    coalesce(channel_video.subtitle_languages, video_inspection.subtitle_languages) AS subtitle_languages,
+    max(coalesce(channel_video.segment_count, video_inspection.segment_count),
+        coalesce(video_inspection.segment_count, channel_video.segment_count)) AS segment_count
+"""
+
+
+def list_channel_videos(conn: Connection, channel_db_id: str, limit: int = 50, q: str = "") -> list[dict]:
+    if not 1 <= limit <= 2000:
+        raise ValueError("The video limit must be between 1 and 2000")
+    videos = rows(conn, f"""
+        SELECT channel_video.video_id, channel_video.title, channel_video.url, duration_s,
+               {VIDEO_INSPECTION_FIELDS}
+        FROM channel_video LEFT JOIN video_inspection USING (video_id)
+        WHERE channel_db_id = ? AND (? = '' OR instr(lower(channel_video.title), lower(?)) > 0)
+        ORDER BY channel_video.rowid LIMIT ?
+    """, (channel_db_id, q, q, limit))
+    if not videos:
+        return videos
+    stored = stored_video_verses(conn)
+    for video in videos:
+        languages = video["subtitle_languages"]
+        video.update(
+            duration_label=youtube.video_duration_label(video["duration_s"]),
+            inspected=video.pop("inspected_at") is not None,
+            transcribed=(video["segment_count"] or 0) > 0,
+            subtitle_languages=languages.split(",") if languages else [],
+            stored_verse_count=len(stored.get(video["video_id"], ())),
+        )
+    return videos
+
+
+def upsert_channel_videos(conn: Connection, channel_db_id: str, videos: list[dict]) -> None:
+    conn.executemany("""
+        INSERT INTO channel_video (video_id, channel_db_id, title, url, duration_s, published_at,
+                                   inspected_at, subtitle_languages, segment_count)
+        SELECT ?, ?, ?, ?, ?, ?, inspected_at, subtitle_languages, segment_count
+        FROM (SELECT ? AS video_id) LEFT JOIN video_inspection USING (video_id) WHERE true
+        ON CONFLICT(video_id) DO UPDATE SET channel_db_id = excluded.channel_db_id,
+            title = excluded.title, url = excluded.url, duration_s = excluded.duration_s,
+            published_at = coalesce(excluded.published_at, channel_video.published_at), fetched_at = excluded.fetched_at,
+            inspected_at = coalesce(channel_video.inspected_at, excluded.inspected_at),
+            subtitle_languages = coalesce(channel_video.subtitle_languages, excluded.subtitle_languages),
+            segment_count = coalesce(channel_video.segment_count, excluded.segment_count)
+    """, (
+        (video["video_id"], channel_db_id, video["title"], video["url"], video["duration_s"],
+         video.get("published_at"), video["video_id"])
+        for video in videos
+    ))
 
 
 def replace_channel_videos(conn: Connection, channel_db_id: str, videos: list[dict]) -> None:
-    conn.execute("DELETE FROM channel_video WHERE channel_db_id = ?", (channel_db_id,))
-    conn.executemany("""
-        INSERT INTO channel_video (video_id, channel_db_id, title, url, duration_s, published_at)
-        VALUES (?, ?, ?, ?, ?, ?)
-        ON CONFLICT(video_id) DO UPDATE SET channel_db_id = excluded.channel_db_id,
-            title = excluded.title, url = excluded.url, duration_s = excluded.duration_s,
-            published_at = excluded.published_at, fetched_at = excluded.fetched_at
-    """, (
-        (video["video_id"], channel_db_id, video["title"], video["url"], video["duration_s"], video.get("published_at"))
-        for video in videos
-    ))
+    # A limited refresh replaces the preview cache. A full catalog is kept intact.
+    channel = get_channel(conn, channel_db_id)
+    if channel["last_synced_at"] is None:
+        video_ids = {video["video_id"] for video in videos}
+        obsolete = [row["video_id"] for row in conn.execute(
+            "SELECT video_id FROM channel_video WHERE channel_db_id = ?", (channel_db_id,)
+        ) if row["video_id"] not in video_ids]
+        conn.executemany("DELETE FROM channel_video WHERE video_id = ?", ((video_id,) for video_id in obsolete))
+    upsert_channel_videos(conn, channel_db_id, videos)
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def record_video_inspection(conn: Connection, payload: dict) -> None:
+    channel_id, channel_url = payload.get("channel_id"), payload.get("channel_url")
+    if channel_url:
+        try:
+            channel_url, id_from_url = youtube.channel_location(channel_url)
+        except ValueError:
+            pass
+        else:
+            channel_id = channel_id or id_from_url
+    with atomic(conn):
+        indexed_channel = conn.execute("""
+            SELECT coalesce(channel.channel_id, channel.id) AS channel_id, channel.url
+            FROM channel_video JOIN channel ON channel.id = channel_video.channel_db_id WHERE video_id = ?
+        """, (payload["video_id"],)).fetchone()
+        if indexed_channel:
+            channel_id = channel_id or indexed_channel["channel_id"]
+            channel_url = channel_url or indexed_channel["url"]
+        inspection = conn.execute("""
+            INSERT INTO video_inspection (video_id, channel_id, channel_url, title, subtitle_languages,
+                                          segment_count, inspected_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(video_id) DO UPDATE SET
+                channel_id = coalesce(excluded.channel_id, video_inspection.channel_id),
+                channel_url = coalesce(excluded.channel_url, video_inspection.channel_url),
+                title = coalesce(excluded.title, video_inspection.title),
+                subtitle_languages = excluded.subtitle_languages, segment_count = excluded.segment_count,
+                inspected_at = excluded.inspected_at
+            RETURNING inspected_at, subtitle_languages, segment_count, video_id
+        """, (payload["video_id"], channel_id, channel_url, payload.get("title"),
+              ",".join(payload["subtitle_languages"]), len(payload["segments"]), utc_now())).fetchone()
+        conn.execute("""
+            UPDATE channel_video SET inspected_at = ?, subtitle_languages = ?, segment_count = ? WHERE video_id = ?
+        """, tuple(inspection))
+
+
+def sync_channel_catalog(conn: Connection, channel_id: str, *, runner: youtube.Runner | None = None) -> dict:
+    channel = get_channel(conn, channel_id)
+    videos = youtube.fetch_channel_videos(channel["url"], limit=None, runner=runner)
+    with atomic(conn):
+        upsert_channel_videos(conn, channel_id, videos)
+        conn.execute("""
+            UPDATE channel SET total_video_count = ?, last_synced_at = ? WHERE id = ?
+        """, (len(videos), utc_now(), channel_id))
+        updated, = channel_stats(conn, stored_video_verses(conn), channel_id)
+    return updated
+
+
+def sync_all_channels(conn: Connection) -> dict:
+    channels = rows(conn, "SELECT id, name FROM channel ORDER BY name COLLATE NOCASE, id")
+    errors = []
+    for channel in channels:
+        try:
+            sync_channel_catalog(conn, channel["id"])
+        except (ValueError, youtube.YouTubeError) as error:
+            errors.append({"channel_id": channel["id"], "name": channel["name"], "error": str(error)})
+    with atomic(conn, write=False):
+        result = dashboard_stats(conn)
+    if errors:
+        result["sync_errors"] = errors
+    return result
 
 
 def require_verse(conn: Connection, verse_id: str) -> Row:
@@ -496,3 +610,144 @@ def stats(conn: Connection) -> dict:
                (SELECT count(*) FROM lexeme) AS lexemes,
                (SELECT count(*) FROM recording) AS recordings
     """).fetchone())
+
+
+def stored_video_verses(conn: Connection) -> dict[str, set[str]]:
+    known_videos = {row["video_id"] for row in conn.execute("""
+        SELECT video_id FROM channel_video UNION SELECT video_id FROM video_inspection
+    """)}
+    stored = defaultdict(set)
+    for recording in conn.execute("""
+        SELECT DISTINCT recording.url, recording.provider, recording.external_id, occurrence.verse_id
+        FROM recording JOIN occurrence ON occurrence.recording_id = recording.id
+    """):
+        url_id = youtube.extract_video_id(recording["url"])
+        if url_id:
+            stored[url_id].add(recording["verse_id"])
+        external_id = recording["external_id"]
+        if external_id and (external_id in known_videos or recording["provider"] == "youtube"):
+            stored[external_id].add(recording["verse_id"])
+    return stored
+
+
+def channel_stats(
+    conn: Connection, stored: dict[str, set[str]], channel_db_id: str | None = None, *, include_cache: bool = False,
+) -> list[dict]:
+    videos_by_channel = defaultdict(list)
+    for video in conn.execute(f"""
+        WITH membership AS (
+            SELECT channel_db_id, video_id FROM channel_video
+            UNION
+            SELECT channel.id, video_inspection.video_id FROM video_inspection
+            JOIN channel ON video_inspection.channel_id IN (channel.id, channel.channel_id)
+                         OR video_inspection.channel_url = channel.url
+        )
+        SELECT membership.channel_db_id, membership.video_id, channel_video.video_id IS NOT NULL AS indexed,
+               channel_video.duration_s, {VIDEO_INSPECTION_FIELDS}
+        FROM membership
+        LEFT JOIN channel_video ON channel_video.video_id = membership.video_id
+                               AND channel_video.channel_db_id = membership.channel_db_id
+        LEFT JOIN video_inspection ON video_inspection.video_id = membership.video_id
+        WHERE membership.channel_db_id = coalesce(?, membership.channel_db_id)
+    """, (channel_db_id,)):
+        videos_by_channel[video["channel_db_id"]].append(video)
+
+    channels = rows(conn, """
+        SELECT id, name, url, channel_id, tradition, total_video_count AS total_videos, last_synced_at, notes
+        FROM channel WHERE id = coalesce(?, id) ORDER BY name COLLATE NOCASE, id
+    """, (channel_db_id,))
+    for channel in channels:
+        videos = videos_by_channel[channel["id"]]
+        saved = [stored[video["video_id"]] for video in videos if video["video_id"] in stored]
+        channel.update(
+            indexed_videos=sum(video["indexed"] for video in videos),
+            inspected_videos=sum(video["inspected_at"] is not None for video in videos),
+            transcribed_videos=sum((video["segment_count"] or 0) > 0 for video in videos),
+            stored_videos=len(saved),
+            stored_verses=len(set().union(*saved)),
+            total_duration_s=sum(video["duration_s"] or 0 for video in videos),
+        )
+        if include_cache:
+            channel["cached_video_count"] = channel["indexed_videos"]
+        else:
+            del channel["notes"]
+    return channels
+
+
+def dashboard_stats(conn: Connection) -> dict:
+    stored = stored_video_verses(conn)
+    channels = channel_stats(conn, stored)
+    overview = stats(conn) | dict(conn.execute("""
+        WITH inspections AS (
+            SELECT video_id, inspected_at, segment_count FROM channel_video
+            UNION ALL
+            SELECT video_id, inspected_at, segment_count FROM video_inspection
+        )
+        SELECT (SELECT count(DISTINCT performer_id) FROM performance) AS performers,
+               (SELECT count(*) FROM occurrence) AS occurrences,
+               (SELECT count(*) FROM interpretation WHERE kind = 'personal') AS reflections,
+               (SELECT count(*) FROM interaction_event WHERE kind = 'dil') AS total_dil,
+               (SELECT count(*) FROM verse_activity WHERE last_visited_at IS NOT NULL) AS visited_verses,
+               count(DISTINCT video_id) FILTER (WHERE inspected_at IS NOT NULL) AS inspected_videos,
+               count(DISTINCT video_id) FILTER (WHERE segment_count > 0) AS transcribed_videos
+        FROM inspections
+    """).fetchone())
+    overview.update(
+        unvisited_verses=overview["verses"] - overview["visited_verses"],
+        channels=len(channels),
+        total_channel_videos=sum(channel["total_videos"] if channel["total_videos"] is not None
+                                 else channel["indexed_videos"] for channel in channels),
+        indexed_channel_videos=sum(channel["indexed_videos"] for channel in channels),
+        stored_videos=len(stored),
+    )
+    scripts = dict(conn.execute("""
+        SELECT count(*) FILTER (WHERE urdu) AS urdu, count(*) FILTER (WHERE hindi) AS hindi,
+               count(*) FILTER (WHERE roman) AS roman, count(*) FILTER (WHERE urdu + hindi + roman > 1) AS multilingual
+        FROM (
+            SELECT max(script = 'ur') AS urdu, max(script = 'hi') AS hindi, max(script = 'roman') AS roman
+            FROM reading JOIN reading_line ON reading.id = reading_line.reading_id GROUP BY verse_id
+        )
+    """).fetchone())
+    coverage = dict(conn.execute("""
+        SELECT count(DISTINCT verse_id) FILTER (WHERE kind = 'literal') AS with_literal,
+               count(DISTINCT verse_id) FILTER (WHERE kind = 'haqiqi') AS with_haqiqi,
+               count(DISTINCT verse_id) FILTER (WHERE kind = 'majazi') AS with_majazi,
+               count(DISTINCT verse_id) FILTER (WHERE kind = 'personal') AS with_personal_note,
+               (SELECT count(DISTINCT verse_id) FROM occurrence) AS with_recording,
+               (SELECT count(*) FROM (SELECT verse_id FROM reading GROUP BY verse_id HAVING count(*) > 1))
+                   AS with_variants,
+               (SELECT count(DISTINCT verse_id) FROM verse_lexeme) AS with_lughat
+        FROM interpretation
+    """).fetchone())
+    attribution = rows(conn, """
+        SELECT coalesce(authorship.status, 'unattributed') AS status, count(*) AS count
+        FROM verse LEFT JOIN authorship ON authorship.verse_id = verse.id AND priority = 1
+        GROUP BY coalesce(authorship.status, 'unattributed') ORDER BY count DESC, status
+    """)
+    top_poets = rows(conn, """
+        SELECT person_name AS name, count(DISTINCT verse_id) AS verse_count
+        FROM authorship GROUP BY person_id ORDER BY verse_count DESC, name COLLATE NOCASE, person_id LIMIT 10
+    """)
+    top_motifs = rows(conn, """
+        SELECT slug, label, count(verse_id) AS verse_count FROM motif
+        JOIN verse_motif ON motif.id = motif_id GROUP BY motif.id ORDER BY verse_count DESC, slug LIMIT 10
+    """)
+    most_loved = rows(conn, """
+        WITH activity AS (
+            SELECT verse_id, count(*) FILTER (WHERE kind = 'dil') AS dil_count,
+                   count(*) FILTER (WHERE kind IN ('visit', 'listen', 'annotate')) AS visits
+            FROM interaction_event GROUP BY verse_id HAVING dil_count > 0
+        )
+        SELECT verse.id, coalesce(roman.text, hindi.text, urdu.text, '') AS first_line,
+               authorship.person_name AS poet_name, activity.dil_count, activity.visits
+        FROM activity JOIN verse ON verse.id = activity.verse_id
+        LEFT JOIN authorship ON authorship.verse_id = verse.id AND priority = 1
+    """ + FIRST_LINES + """
+        LEFT JOIN reading_line hindi ON hindi.reading_id = verse.preferred_reading_id
+            AND hindi.line_no = 1 AND hindi.script = 'hi'
+        ORDER BY dil_count DESC, visits DESC, verse.created_at, verse.id LIMIT 10
+    """)
+    return {
+        "overview": overview, "channels": channels, "scripts": scripts, "coverage": coverage,
+        "attribution": attribution, "top_poets": top_poets, "top_motifs": top_motifs, "most_loved": most_loved,
+    }

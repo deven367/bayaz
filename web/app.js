@@ -558,6 +558,7 @@ const routes = {
   verse: renderVerse,
   lughat: renderLughat,
   channels: renderChannels,
+  stats: renderStats,
   capture: renderCapture,
 };
 
@@ -1259,10 +1260,25 @@ async function renderChannels(main, { arg, isCurrent }) {
   draw(res?.items || []);
 }
 
+const hasNum = (x) => x !== null && x !== undefined && x !== '' && Number.isFinite(Number(x));
+
+/** "278 on channel · 2 stored · 5 transcribed" — only the parts the server sent. */
+function channelLedger(ch) {
+  const parts = [];
+  if (hasNum(ch.total_videos)) parts.push(`${fmtCount(ch.total_videos)} on channel`);
+  if (hasNum(ch.stored_videos)) parts.push(`${fmtCount(ch.stored_videos)} stored`);
+  if (hasNum(ch.transcribed_videos)) parts.push(`${fmtCount(ch.transcribed_videos)} transcribed`);
+  if (!parts.length && hasNum(ch.cached_video_count) && Number(ch.cached_video_count) > 0) parts.push(`${fmtCount(ch.cached_video_count)} cached`);
+  return parts.join(' · ');
+}
+
+const normTitle = (s) => String(s || '').normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase();
+
 function channelCard(ch, { open = false } = {}) {
   const href = safeUrl(ch.url);
   const panel = el('div', { class: 'channel-videos', hidden: true });
-  const count = Number(ch.cached_video_count) || 0;
+  const ledger = el('span', { class: 'mono channel-ledger', text: channelLedger(ch) });
+  const syncNote = el('p', { class: 'sync-status', role: 'status', 'aria-live': 'polite' });
   let loaded = false;
 
   const browseBtn = el('button', {
@@ -1276,13 +1292,37 @@ function channelCard(ch, { open = false } = {}) {
     },
   });
 
+  const syncBtn = el('button', {
+    type: 'button', class: 'btn ghost', text: 'Sync full catalog',
+    title: 'Count and index every video on this channel via yt-dlp',
+    onclick: async () => {
+      syncBtn.disabled = true;
+      syncBtn.textContent = 'Syncing…';
+      syncNote.classList.remove('form-error');
+      syncNote.textContent = 'Syncing the full catalog via yt-dlp…';
+      try {
+        const stats = await api(`/channels/${encodeURIComponent(ch.id)}/sync`, { method: 'POST' });
+        if (stats && typeof stats === 'object') Object.assign(ch, stats);
+        ledger.textContent = channelLedger(ch);
+        syncNote.textContent = hasNum(ch.total_videos) ? `Catalog synced — ${fmtCount(ch.total_videos)} videos on the channel.` : 'Catalog synced.';
+        if (loaded) loadVideos(false);
+      } catch (err) {
+        syncNote.classList.add('form-error');
+        syncNote.textContent = err.message || String(err);
+      } finally {
+        syncBtn.disabled = false;
+        syncBtn.textContent = 'Sync full catalog';
+      }
+    },
+  });
+
   let reqToken = 0;
   const loadVideos = async (refresh) => {
     const mine = ++reqToken;
     loaded = true;
     panel.replaceChildren(loading(refresh ? 'Asking YouTube for the latest uploads…' : 'Gathering videos…'));
     try {
-      const res = await api(`/channels/${encodeURIComponent(ch.id)}/videos?refresh=${refresh ? 'true' : 'false'}&limit=20`);
+      const res = await api(`/channels/${encodeURIComponent(ch.id)}/videos?refresh=${refresh ? 'true' : 'false'}&limit=500`);
       if (mine !== reqToken) return;
       const items = res?.items || [];
       const refreshBtn = el('button', {
@@ -1290,13 +1330,33 @@ function channelCard(ch, { open = false } = {}) {
         title: 'Fetch the newest uploads via yt-dlp',
         onclick: () => loadVideos(true),
       });
+      const countLabel = el('span', { class: 'result-count' });
+      const listWrap = el('div');
+      const rows = items.map((v) => ({ v, key: normTitle(`${v.title || ''} ${v.video_id || ''}`), node: videoRow(v) }));
+      const noun = (n) => `${fmtCount(n)} ${n === 1 ? 'video' : 'videos'}`;
+
+      const applyFilter = (q) => {
+        const needle = normTitle(q).trim();
+        const shown = needle ? rows.filter((r) => r.key.includes(needle)) : rows;
+        countLabel.textContent = needle ? `${fmtCount(shown.length)} of ${noun(rows.length)}` : noun(rows.length);
+        listWrap.replaceChildren(shown.length
+          ? el('ul', { class: 'video-list' }, shown.map((r) => r.node))
+          : el('p', { class: 'empty-line', text: `No video titles match “${q.trim()}”.` }));
+      };
+
+      const filter = items.length > 1 ? el('input', {
+        type: 'search', class: 'video-filter', placeholder: 'Filter videos by title…',
+        'aria-label': 'Filter videos by title', autocomplete: 'off', spellcheck: 'false',
+        oninput: debounce((e) => applyFilter(e.target.value), 120),
+      }) : null;
+
       panel.replaceChildren(
-        el('div', { class: 'videos-head' },
-          el('span', { class: 'result-count', text: items.length ? `${items.length} ${items.length === 1 ? 'video' : 'videos'}` : '' }),
-          refreshBtn),
+        el('div', { class: 'videos-head' }, countLabel, refreshBtn),
+        filter,
         items.length
-          ? el('ul', { class: 'video-list' }, items.map(videoRow))
-          : el('p', { class: 'empty-line', text: refresh ? 'YouTube returned no videos for this channel.' : 'No videos cached yet — refresh from YouTube to fetch them.' }));
+          ? listWrap
+          : el('p', { class: 'empty-line', text: refresh ? 'YouTube returned no videos for this channel.' : 'No videos cached yet — refresh from YouTube or sync the full catalog.' }));
+      if (items.length) applyFilter('');
     } catch (err) {
       if (mine !== reqToken) return;
       panel.replaceChildren(errorState(err, () => loadVideos(refresh)));
@@ -1308,13 +1368,28 @@ function channelCard(ch, { open = false } = {}) {
     ch.tradition ? el('p', { class: 'channel-tradition', text: ch.tradition }) : null,
     ch.notes ? el('p', { class: 'channel-notes', text: ch.notes }) : null,
     el('div', { class: 'channel-meta' },
-      count ? el('span', { class: 'mono', text: `${count} cached` }) : null,
+      ledger,
       href ? el('a', { href, target: '_blank', rel: 'noopener noreferrer', text: 'On YouTube ↗' }) : null,
       el('span', { class: 'spacer' }),
+      syncBtn,
       browseBtn),
+    syncNote,
     panel);
   if (open) queueMicrotask(() => browseBtn.click());
   return card;
+}
+
+function videoBadges(v) {
+  const stored = Number(v.stored_verse_count) || 0;
+  const badges = [];
+  if (stored > 0) badges.push(el('span', { class: 'badge vstat stored', title: `${stored} ${stored === 1 ? 'verse' : 'verses'} stored in Bayāz`, text: `Stored · ${stored}` }));
+  if (v.transcribed) {
+    const langs = Array.isArray(v.subtitle_languages) ? v.subtitle_languages.filter(Boolean).join(', ') : '';
+    badges.push(el('span', { class: 'badge vstat transcribed', title: langs ? `Subtitles: ${langs}` : 'Subtitles fetched', text: 'Transcribed' }));
+  } else if (v.inspected) {
+    badges.push(el('span', { class: 'badge vstat inspected', title: 'Inspected in Capture', text: 'Inspected' }));
+  }
+  return badges.length ? el('span', { class: 'video-badges' }, badges) : null;
 }
 
 function videoRow(v) {
@@ -1322,9 +1397,364 @@ function videoRow(v) {
   const label = v.duration_label || (Number.isFinite(v.duration_s) ? fmtSeconds(v.duration_s) : '');
   return el('li', { class: 'video-row' },
     el('span', { class: 'video-title', text: v.title || v.video_id || 'Untitled video' }),
+    videoBadges(v),
     label ? el('span', { class: 'duration', text: label }) : null,
     href ? el('a', { class: 'watch', href, target: '_blank', rel: 'noopener noreferrer', text: 'Watch ↗' }) : null,
     href ? el('button', { type: 'button', class: 'btn', text: 'Inspect & collect →', onclick: () => captureFromYoutube(href) }) : null);
+}
+
+/* ========================================================================
+   View · Stats (archive ledger & channel progress)
+   ======================================================================== */
+
+/** "1,284" for numbers; "—" for null/undefined/NaN. */
+function fmtCount(n) {
+  if (n === null || n === undefined || n === '') return '—';
+  const num = Number(n);
+  return Number.isFinite(num) ? num.toLocaleString() : '—';
+}
+
+/** Ratio in [0, 1] (0 when the denominator is missing or zero). */
+function ratio(n, d) {
+  const a = Number(n), b = Number(d);
+  if (!Number.isFinite(a) || !Number.isFinite(b) || b <= 0) return 0;
+  return Math.max(0, Math.min(1, a / b));
+}
+
+/** "0.7%" · "12%" · "100%" — one decimal only below 10%. */
+function fmtPct(n, d) {
+  const r = ratio(n, d) * 100;
+  if (r === 0) return '0%';
+  return `${r < 10 ? r.toFixed(1) : Math.round(r)}%`;
+}
+
+/** 152280 → "42h 18m" · 1800 → "30m". */
+function fmtRuntime(total) {
+  const s = Number(total);
+  if (!Number.isFinite(s) || s <= 0) return '';
+  const h = Math.floor(s / 3600), m = Math.round((s % 3600) / 60);
+  if (!h) return `${Math.max(1, m)}m`;
+  return m ? `${h.toLocaleString()}h ${m}m` : `${h.toLocaleString()}h`;
+}
+
+/** Server timestamps without a zone are UTC (SQLite style); read them as such. */
+function parseServerTime(iso) {
+  if (!iso) return null;
+  let s = String(iso).trim();
+  if (/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(s)) s = `${s.replace(' ', 'T')}Z`;
+  const d = new Date(s);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+/** "just now" · "3 h ago" · "yesterday" · "5 days ago" · "11 Dec 2026". */
+function fmtRelative(iso) {
+  const d = parseServerTime(iso);
+  if (!d) return iso ? String(iso) : '';
+  const mins = Math.max(0, Math.round((Date.now() - d.getTime()) / 60000));
+  if (mins < 2) return 'just now';
+  if (mins < 60) return `${mins} min ago`;
+  const hours = Math.round(mins / 60);
+  if (hours < 24) return `${hours} h ago`;
+  const days = Math.round(hours / 24);
+  if (days === 1) return 'yesterday';
+  if (days < 30) return `${days} days ago`;
+  return d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+}
+
+/** A hairline proportion bar. layers: [{ value: 0..1, tone }] drawn back-to-front. */
+function thinBar(layers, label) {
+  const track = el('div', { class: 'thin-bar', role: 'img', 'aria-label': label || null });
+  for (const { value, tone } of layers) {
+    const fill = el('span', { class: `thin-fill ${tone || ''}`.trim() });
+    fill.style.width = `${(Math.max(0, Math.min(1, value)) * 100).toFixed(2)}%`;
+    track.append(fill);
+  }
+  return track;
+}
+
+/** One labelled ledger bar row: label · count · bar · percentage. */
+function ledgerBar(label, count, total, tone = '') {
+  return el('li', { class: 'ledger-row' },
+    el('span', { class: 'ledger-label', text: label }),
+    el('span', { class: 'ledger-count mono', text: `${fmtCount(count)} · ${fmtPct(count, total)}` }),
+    thinBar([{ value: ratio(count, total), tone }], `${label}: ${fmtCount(count)} of ${fmtCount(total)}`));
+}
+
+function figure(value, label, note) {
+  return el('div', { class: 'figure' },
+    el('span', { class: 'figure-value', text: value }),
+    el('span', { class: 'figure-label', text: label }),
+    note ? el('span', { class: 'figure-note', text: note }) : null);
+}
+
+function syncErrorText(e) {
+  if (!e) return '';
+  if (typeof e === 'string') return e;
+  const who = e.name || e.channel_name || e.channel || e.channel_id || e.id;
+  const why = e.error || e.detail || e.message || '';
+  return [who, why].filter(Boolean).join(': ') || JSON.stringify(e);
+}
+
+async function renderStats(main, { isCurrent }) {
+  let data = await api('/dashboard');
+  if (!isCurrent()) return;
+
+  const status = el('p', { class: 'sync-status', role: 'status', 'aria-live': 'polite' });
+  const body = el('div', { class: 'stats-body' });
+  let busy = false;
+
+  const setBusy = (on, text = '') => {
+    busy = on;
+    main.querySelectorAll('[data-sync]').forEach((b) => { b.disabled = on; });
+    status.textContent = text;
+    status.classList.remove('form-error');
+  };
+
+  const refresh = async () => {
+    const fresh = await api('/dashboard');
+    if (!isCurrent()) return;
+    data = fresh || {};
+    draw();
+  };
+
+  const syncAllBtn = el('button', {
+    type: 'button', class: 'btn primary', dataset: { sync: 'all' }, text: 'Sync all channels',
+    title: 'Count every video on each saved channel via yt-dlp',
+    onclick: async () => {
+      if (busy) return;
+      setBusy(true, 'Syncing channel catalogs via yt-dlp…');
+      try {
+        const res = await api('/channels/sync-all', { method: 'POST' });
+        if (!isCurrent()) return;
+        if (res && typeof res === 'object' && res.overview) { data = res; draw(); } else await refresh();
+        if (!isCurrent()) return;
+        const errors = Array.isArray(res?.sync_errors) ? res.sync_errors : [];
+        setBusy(false, errors.length ? '' : `Catalogs synced ${fmtRelative(new Date().toISOString())}.`);
+        if (errors.length) {
+          status.classList.add('form-error');
+          status.textContent = `${errors.length} ${errors.length === 1 ? 'channel' : 'channels'} could not be synced — ${errors.map(syncErrorText).join(' · ')}`;
+        } else toast('All channel catalogs synced.');
+      } catch (err) {
+        if (!isCurrent()) return;
+        setBusy(false);
+        status.classList.add('form-error');
+        status.textContent = err.message || String(err);
+      }
+    },
+  });
+
+  const syncOne = async (ch, btn) => {
+    if (busy) return;
+    setBusy(true, `Syncing ${ch.name || 'channel'} catalog via yt-dlp…`);
+    btn.textContent = 'Syncing…';
+    try {
+      await api(`/channels/${encodeURIComponent(ch.id)}/sync`, { method: 'POST' });
+      if (!isCurrent()) return;
+      await refresh();
+      if (!isCurrent()) return;
+      setBusy(false, '');
+      toast(`${ch.name || 'Channel'} catalog synced.`);
+    } catch (err) {
+      if (!isCurrent()) return;
+      setBusy(false);
+      btn.textContent = 'Sync full catalog';
+      status.classList.add('form-error');
+      status.textContent = err.message || String(err);
+    }
+  };
+
+  const draw = () => {
+    const ov = data?.overview || {};
+    const channels = Array.isArray(data?.channels) ? data.channels : [];
+    body.replaceChildren(
+      channelProgressSection(ov, channels, syncOne),
+      storehouseSection(ov),
+      coverageSection(ov, data?.scripts || {}, data?.coverage || {}, data?.attribution || []),
+      lovedSection(data?.top_poets || [], data?.top_motifs || [], data?.most_loved || []));
+    main.querySelectorAll('[data-sync]').forEach((b) => { b.disabled = busy; });
+  };
+
+  main.replaceChildren(
+    el('header', { class: 'view-head stats-head' },
+      el('div', { class: 'stats-head-text' },
+        el('h1', { class: 'view-title', text: 'Archive & Channels' }),
+        el('p', { class: 'view-sub', text: 'A ledger of the notebook — what the channels hold, what has been gathered, and how deeply it is understood.' })),
+      syncAllBtn),
+    status,
+    body);
+  draw();
+}
+
+function channelProgressSection(ov, channels, syncOne) {
+  const strip = el('div', { class: 'figure-strip' },
+    figure(fmtCount(ov.total_channel_videos), 'On channels'),
+    figure(fmtCount(ov.indexed_channel_videos), 'Indexed locally'),
+    figure(fmtCount(ov.inspected_videos), 'Inspected'),
+    figure(fmtCount(ov.transcribed_videos), 'Transcribed', 'subtitled'),
+    figure(fmtCount(ov.stored_videos), 'Stored in Bayāz'));
+
+  return el('section', { class: 'stats-section', 'aria-labelledby': 'stats-channels' },
+    el('h2', { class: 'section-title', id: 'stats-channels' }, 'Channel progress',
+      el('span', { class: 'hint', text: channels.length ? `${channels.length} ${channels.length === 1 ? 'channel' : 'channels'}` : '' })),
+    strip,
+    channels.length
+      ? el('ul', { class: 'progress-list' }, channels.map((ch) => channelProgressCard(ch, syncOne)))
+      : el('p', { class: 'empty-line' }, 'No channels saved yet — ', el('a', { href: '#/channels', text: 'add one in Channels' }), '.'));
+}
+
+function channelProgressCard(ch, syncOne) {
+  const href = safeUrl(ch.url);
+  const total = ch.total_videos;
+  const hasTotal = total !== null && total !== undefined && Number(total) > 0;
+  const runtime = fmtRuntime(ch.total_duration_s);
+  const synced = ch.last_synced_at && total !== null && total !== undefined
+    ? `Synced ${fmtRelative(ch.last_synced_at)}`
+    : 'Not synced yet — click Sync catalog to count all videos';
+
+  const syncBtn = el('button', {
+    type: 'button', class: 'btn', dataset: { sync: String(ch.id) }, text: 'Sync full catalog',
+    onclick: (e) => syncOne(ch, e.currentTarget),
+  });
+
+  const stored = Number(ch.stored_videos) || 0;
+  const transcribed = Number(ch.transcribed_videos) || 0;
+  const inspected = Number(ch.inspected_videos) || 0;
+
+  return el('li', { class: 'progress-card' },
+    el('div', { class: 'progress-head' },
+      el('div', null,
+        el('h3', { class: 'channel-name' },
+          href ? el('a', { href, target: '_blank', rel: 'noopener noreferrer', text: ch.name || 'Untitled channel' }) : (ch.name || 'Untitled channel')),
+        ch.tradition ? el('p', { class: 'channel-tradition', text: ch.tradition }) : null),
+      el('p', { class: 'synced-line', text: synced })),
+    el('dl', { class: 'metric-row' },
+      metric('On channel', fmtCount(total)),
+      metric('Indexed', fmtCount(ch.indexed_videos)),
+      metric('Inspected', fmtCount(ch.inspected_videos)),
+      metric('Transcribed', fmtCount(ch.transcribed_videos)),
+      metric('Stored', `${fmtCount(ch.stored_videos)}`, `${fmtCount(ch.stored_verses)} ashʿār`),
+      runtime ? metric('Runtime', runtime) : null),
+    hasTotal
+      ? el('div', { class: 'progress-block' },
+        thinBar([
+          { value: ratio(inspected, total), tone: 'faint' },
+          { value: ratio(transcribed, total), tone: 'mid' },
+          { value: ratio(stored, total), tone: 'strong' },
+        ], `${stored} of ${total} stored, ${transcribed} transcribed, ${inspected} inspected`),
+        el('p', { class: 'progress-caption' },
+          el('span', { class: 'key strong' }), `${fmtCount(stored)} of ${fmtCount(total)} stored · ${fmtPct(stored, total)}`,
+          el('span', { class: 'sep', text: ' · ' }),
+          el('span', { class: 'key mid' }), `${fmtCount(transcribed)} transcribed · ${fmtPct(transcribed, total)}`,
+          el('span', { class: 'sep', text: ' · ' }),
+          el('span', { class: 'key faint' }), `${fmtCount(inspected)} inspected`))
+      : null,
+    el('div', { class: 'channel-meta' },
+      syncBtn,
+      el('span', { class: 'spacer' }),
+      el('a', { href: `#/channels/${encodeURIComponent(ch.id)}`, text: 'Browse videos →' })));
+}
+
+function metric(label, value, note) {
+  return el('div', { class: 'metric' },
+    el('dt', { text: label }),
+    el('dd', null, el('span', { class: 'metric-value', text: value }), note ? el('span', { class: 'metric-note', text: note }) : null));
+}
+
+function storehouseSection(ov) {
+  return el('section', { class: 'stats-section', 'aria-labelledby': 'stats-store' },
+    el('h2', { class: 'section-title', id: 'stats-store', text: 'Your storehouse' }),
+    el('div', { class: 'figure-grid' },
+      figure(fmtCount(ov.verses), 'Ashʿār', 'verses'),
+      figure(fmtCount(ov.works), 'Works'),
+      figure(fmtCount(ov.poets), 'Poets'),
+      figure(fmtCount(ov.performers), 'Performers'),
+      figure(fmtCount(ov.lexemes), 'Lughat words'),
+      figure(fmtCount(ov.motifs), 'Motifs'),
+      figure(fmtCount(ov.recordings), 'Recordings'),
+      figure(fmtCount(ov.reflections), 'Personal notes'),
+      figure(fmtCount(ov.total_dil), 'Dil', 'hearts given'),
+      figure(`${fmtCount(ov.visited_verses)} · ${fmtCount(ov.unvisited_verses)}`, 'Visited · Waiting',
+        `${fmtCount(ov.visited_verses)} visited · ${fmtCount(ov.unvisited_verses)} waiting`)));
+}
+
+const ATTRIBUTION_ORDER = ['accepted', 'traditional', 'suggested', 'disputed', 'unattributed'];
+const ATTRIBUTION_TONE = { accepted: 'ok', supported: 'ok', traditional: 'mid', suggested: 'warn', disputed: 'danger', unattributed: 'faint' };
+
+function coverageSection(ov, scripts, coverage, attribution) {
+  const total = Number(ov.verses) || 0;
+  const rows = (pairs) => el('ul', { class: 'ledger' }, pairs.map(([label, n, tone]) => ledgerBar(label, n ?? 0, total, tone)));
+
+  const counts = new Map();
+  for (const a of Array.isArray(attribution) ? attribution : []) {
+    if (a?.status) counts.set(String(a.status), Number(a.count) || 0);
+  }
+  const statuses = [...ATTRIBUTION_ORDER, ...[...counts.keys()].filter((s) => !ATTRIBUTION_ORDER.includes(s))];
+  const attrTotal = [...counts.values()].reduce((a, b) => a + b, 0) || total;
+
+  return el('section', { class: 'stats-section', 'aria-labelledby': 'stats-depth' },
+    el('h2', { class: 'section-title', id: 'stats-depth' }, 'Essence & depth',
+      el('span', { class: 'hint', text: total ? `out of ${fmtCount(total)} ashʿār` : '' })),
+    el('div', { class: 'two-col' },
+      el('div', { class: 'col-panel' },
+        el('h3', { class: 'panel-title', text: 'Scripts' }),
+        rows([
+          ['Urdu Nastaliq', scripts.urdu, 'strong'],
+          ['Devanagari', scripts.hindi, 'strong'],
+          ['Roman Urdu', scripts.roman, 'strong'],
+        ]),
+        el('h3', { class: 'panel-title', text: 'Meaning & absorption' }),
+        rows([
+          ['Literal translation', coverage.with_literal],
+          ['Ishq-e-Haqiqi (Sufi)', coverage.with_haqiqi],
+          ['Ishq-e-Majazi (Romantic)', coverage.with_majazi],
+          ['Linked Lughat', coverage.with_lughat],
+          ['Personal notes', coverage.with_personal_note],
+          ['Audio timestamps', coverage.with_recording],
+          ['Variant readings', coverage.with_variants],
+        ])),
+      el('div', { class: 'col-panel' },
+        el('h3', { class: 'panel-title', text: 'Attribution confidence' }),
+        el('ul', { class: 'ledger' }, statuses.map((s) => {
+          const n = counts.get(s) || 0;
+          return el('li', { class: 'ledger-row' },
+            el('span', { class: 'ledger-label' }, el('span', { class: `badge ${s}`, text: s })),
+            el('span', { class: 'ledger-count mono', text: `${fmtCount(n)} · ${fmtPct(n, attrTotal)}` }),
+            thinBar([{ value: ratio(n, attrTotal), tone: ATTRIBUTION_TONE[s] || '' }], `${s}: ${n}`));
+        })))));
+}
+
+function lovedSection(poets, motifs, loved) {
+  const countNote = (n, one, many) => `${fmtCount(n)} ${Number(n) === 1 ? one : many}`;
+  const list = (items, render, empty) => (items.length
+    ? el('ol', { class: 'rank-list' }, items.map(render))
+    : el('p', { class: 'empty-line', text: empty }));
+
+  return el('section', { class: 'stats-section', 'aria-labelledby': 'stats-loved' },
+    el('h2', { class: 'section-title', id: 'stats-loved', text: 'Poets, motifs & most loved' }),
+    el('div', { class: 'three-col' },
+      el('div', { class: 'col-panel' },
+        el('h3', { class: 'panel-title', text: 'Poets' }),
+        list(poets, (p) => el('li', null,
+          el('a', { href: `#/library?poet=${encodeURIComponent(p.name || '')}` },
+            el('span', { class: 'rank-name', text: p.name || 'Unknown' }),
+            el('span', { class: 'rank-count mono', text: countNote(p.verse_count, 'sher', 'ashʿār') }))),
+        'No poets attributed yet.')),
+      el('div', { class: 'col-panel' },
+        el('h3', { class: 'panel-title', text: 'Motifs' }),
+        list(motifs, (m) => el('li', null,
+          el('a', { href: `#/library?motif=${encodeURIComponent(m.slug || '')}` },
+            el('span', { class: 'rank-name', text: `#${m.label || m.slug || ''}` }),
+            el('span', { class: 'rank-count mono', text: countNote(m.verse_count, 'sher', 'ashʿār') }))),
+        'No motifs tagged yet.')),
+      el('div', { class: 'col-panel' },
+        el('h3', { class: 'panel-title', text: 'Most loved · Dil' }),
+        list(loved, (v) => el('li', null,
+          el('a', { class: 'loved-line', href: `#/verse/${encodeURIComponent(v.id)}` },
+            el('span', { class: 'rank-name loved-text', dir: 'auto', text: v.first_line || 'Untitled verse' }),
+            el('span', { class: 'rank-count mono' },
+              v.poet_name ? `${v.poet_name} · ` : '',
+              `♥ ${fmtCount(v.dil_count)} · ${countNote(v.visits, 'visit', 'visits')}`))),
+        'No hearts given yet — mark a verse with Dil to see it here.'))));
 }
 
 /* ========================================================================

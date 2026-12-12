@@ -80,4 +80,4 @@ def test_concurrent_database_initialization_enables_wal_and_migrates_once(tmp_pa
 
     with ThreadPoolExecutor(max_workers=8) as executor:
         futures = [executor.submit(initialize) for _ in range(8)]
-        assert [future.result() for future in futures] == [(4, "wal", 1)] * 8
+        assert [future.result() for future in futures] == [(5, "wal", 1)] * 8

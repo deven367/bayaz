@@ -182,7 +182,10 @@ def test_channels_api_creates_caches_and_refreshes(client, monkeypatch):
     assert client.post("/api/channels", json=payload).status_code == 409
     assert client.post("/api/channels", json=payload | {"url": "https://example.com/channel"}).status_code == 422
     assert client.get("/api/channels/missing/videos").status_code == 404
-    assert client.get("/api/channels").json() == {"items": [channel]}
+    assert client.get("/api/channels").json() == {"items": [channel | {
+        "total_videos": None, "indexed_videos": 0, "inspected_videos": 0, "transcribed_videos": 0,
+        "stored_videos": 0, "stored_verses": 0, "total_duration_s": 0, "last_synced_at": None,
+    }]}
     calls = []
 
     def fetch(url, limit):
@@ -208,7 +211,7 @@ def test_channels_api_creates_caches_and_refreshes(client, monkeypatch):
     assert updated["channel"]["cached_video_count"] == 1
     assert updated["items"][0]["video_id"] == "c"
     assert updated["items"][0]["duration_label"] == "1:30"
-    assert calls == [(channel["url"], 20), (channel["url"], 1)]
+    assert calls == [(channel["url"], 50), (channel["url"], 1)]
     failure = client.get(path, params={"refresh": True})
     assert failure.status_code == 502
     assert "channel unavailable" in failure.json()["detail"]
@@ -285,7 +288,7 @@ def test_seed_upgrades_12_verses_and_migrates_existing_search(tmp_path, monkeypa
         reading_id = repo.get_verse(old, seed.seed_verse_id(2))["preferred_reading_id"]
         old.execute("INSERT INTO reading_line VALUES (?, 1, 'hi', 'क़लम')", (reading_id,))
     with database(path) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 5
         assert search(conn, "der haram")["items"][0]["verse"]["id"] == seed.seed_verse_id(1)
         assert search(conn, "क़लम")["items"][0]["verse"]["id"] == seed.seed_verse_id(2)
         assert seed.load_seed(conn) == 3

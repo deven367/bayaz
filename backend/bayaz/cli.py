@@ -9,8 +9,8 @@ from pydantic import ValidationError
 from . import youtube
 from .capture import CaptureInput, capture
 from .config import db_path
-from .db import database
-from .domain.repository import list_channels
+from .db import atomic, database
+from .domain import repository as repo
 from .export import export_markdown, import_jsonl, iter_jsonl
 from .resurface import daily_selection
 from .search.rank import search
@@ -23,6 +23,8 @@ def parser() -> argparse.ArgumentParser:
     commands.add_parser("init", help="Initialize the SQLite library")
     commands.add_parser("seed", help="Load the initial collection")
     commands.add_parser("channels", help="List saved YouTube channels")
+    commands.add_parser("stats", help="Show archive and channel statistics")
+    commands.add_parser("sync", help="Sync the full video catalogs of saved YouTube channels")
     inspect = commands.add_parser("yt", help="Inspect a YouTube video and its manual subtitles")
     inspect.add_argument("url")
 
@@ -114,6 +116,39 @@ def print_video(video: dict) -> None:
         print(f"[{segment['timestamp_label']}] " + " | ".join(lines))
 
 
+def print_dashboard(result: dict) -> None:
+    overview = result["overview"]
+    print("Bayāz archive")
+    for label, key in (
+        ("Verses", "verses"), ("Works", "works"), ("Poets", "poets"), ("Performers", "performers"),
+        ("Motifs", "motifs"), ("Lughat words", "lexemes"), ("Recordings", "recordings"),
+        ("Occurrences", "occurrences"), ("Personal reflections", "reflections"), ("Dil hearts", "total_dil"),
+        ("Visited verses", "visited_verses"), ("Unvisited verses", "unvisited_verses"),
+    ):
+        print(f"  {label:<22} {overview[key]:>6,}")
+    print("\nScripts")
+    for script, count in result["scripts"].items():
+        print(f"  {script.capitalize():<22} {count:>6,}")
+    print("\nVerse coverage")
+    for key, count in result["coverage"].items():
+        label = key.removeprefix("with_").replace("_", " ").capitalize()
+        print(f"  {label:<22} {count:>6,}")
+
+    channels = result["channels"]
+    print("\nYouTube channels")
+    if not channels:
+        print("  No saved channels.")
+        return
+    width = max(len(channel["name"]) for channel in channels)
+    print(f"  {'Channel':<{width}}  {'Total':>7} {'Indexed':>7} {'Inspected':>9} {'Transcribed':>11} {'Stored':>7} {'Verses':>7}")
+    for channel in channels:
+        total = channel["total_videos"]
+        total_label = f"{total:,}" if total is not None else "—"
+        print(f"  {channel['name']:<{width}}  {total_label:>7} {channel['indexed_videos']:>7,} "
+              f"{channel['inspected_videos']:>9,} {channel['transcribed_videos']:>11,} "
+              f"{channel['stored_videos']:>7,} {channel['stored_verses']:>7,}")
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
     if args.command == "serve":
@@ -123,7 +158,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     try:
         if args.command == "yt":
-            print_video(youtube.inspect_video(args.url))
+            video = youtube.inspect_video(args.url)
+            with database() as conn:
+                repo.record_video_inspection(conn, video)
+            print_video(video)
             return 0
         with database() as conn:
             if args.command == "init":
@@ -132,8 +170,18 @@ def main(argv: list[str] | None = None) -> int:
                 count = load_seed(conn)
                 print(f"Added {count} {'verse' if count == 1 else 'verses'}.")
             elif args.command == "channels":
-                for channel in list_channels(conn):
+                for channel in repo.list_channels(conn):
                     print(f"{channel['name']}  {channel['url']}")
+            elif args.command == "stats":
+                with atomic(conn, write=False):
+                    result = repo.dashboard_stats(conn)
+                print_dashboard(result)
+            elif args.command == "sync":
+                result = repo.sync_all_channels(conn)
+                print_dashboard(result)
+                for error in result.get("sync_errors", ()):
+                    print(f"bayaz: {error['name']} — {error['error']}", file=sys.stderr)
+                return int(bool(result.get("sync_errors")))
             elif args.command == "today":
                 print_today(daily_selection(conn, args.date, advance=args.next))
             elif args.command == "search":

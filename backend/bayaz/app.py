@@ -56,7 +56,8 @@ def create_app(db_path: str | Path | None = None, static_dir: str | Path | None 
 
     @api.get("/api/channels")
     def channels(conn: Db):
-        return {"items": repo.list_channels(conn)}
+        with atomic(conn, write=False):
+            return {"items": repo.list_channels(conn)}
 
     @api.post("/api/channels", status_code=201)
     def save_channel(payload: ChannelInput, conn: Db):
@@ -67,24 +68,39 @@ def create_app(db_path: str | Path | None = None, static_dir: str | Path | None 
                 raise HTTPException(status_code=409, detail="This YouTube channel is already saved")
             return channel
 
+    @api.post("/api/channels/sync-all")
+    def sync_all_channels(conn: Db):
+        result = repo.sync_all_channels(conn)
+        if result.get("sync_errors") and len(result["sync_errors"]) == result["overview"]["channels"]:
+            return JSONResponse(result, status_code=502)
+        return result
+
+    @api.post("/api/channels/{channel_id}/sync")
+    def sync_channel(channel_id: str, conn: Db):
+        return repo.sync_channel_catalog(conn, channel_id)
+
     @api.get("/api/channels/{id}/videos")
-    def channel_videos(id: str, conn: Db, refresh: bool = False, limit: Annotated[int, Query(ge=1)] = 20):
+    def channel_videos(
+        id: str, conn: Db, refresh: bool = False, limit: Annotated[int, Query(ge=1, le=2000)] = 50, q: str = "",
+    ):
         with atomic(conn, write=False):
             channel = repo.get_channel(conn, id)
-            videos = repo.cached_channel_videos(conn, id, limit)
-        if refresh or not videos:
-            fetched = youtube.fetch_channel_videos(channel["url"], limit)
-            with atomic(conn):
+            if not refresh and (channel["cached_video_count"] or channel["last_synced_at"] is not None):
+                return {"channel": channel, "items": repo.list_channel_videos(conn, id, limit, q)}
+        fetched = youtube.fetch_channel_videos(channel["url"], limit)
+        with atomic(conn):
+            if not refresh:
+                channel = repo.get_channel(conn, id)
+            if refresh or not (channel["cached_video_count"] or channel["last_synced_at"] is not None):
                 repo.replace_channel_videos(conn, id, fetched)
                 channel = repo.get_channel(conn, id)
-                videos = repo.cached_channel_videos(conn, id, limit)
-        for video in videos:
-            video["duration_label"] = youtube.video_duration_label(video["duration_s"])
-        return {"channel": channel, "items": videos}
+            return {"channel": channel, "items": repo.list_channel_videos(conn, id, limit, q)}
 
     @api.post("/api/youtube/inspect")
-    def inspect_youtube_video(payload: YouTubeInput):
-        return youtube.inspect_video(payload.url)
+    def inspect_youtube_video(payload: YouTubeInput, conn: Db):
+        result = youtube.inspect_video(payload.url)
+        repo.record_video_inspection(conn, result)
+        return result
 
     @api.get("/api/today")
     def today(conn: Db, day: Day = None):
@@ -175,6 +191,11 @@ def create_app(db_path: str | Path | None = None, static_dir: str | Path | None 
     @api.get("/api/stats")
     def stats(conn: Db):
         return repo.stats(conn)
+
+    @api.get("/api/dashboard")
+    def dashboard(conn: Db):
+        with atomic(conn, write=False):
+            return repo.dashboard_stats(conn)
 
     directory = Path(static_dir) if static_dir is not None else web_dir()
     if directory.is_dir():
