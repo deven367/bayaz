@@ -1,0 +1,28 @@
+{
+  "name": "Bayāz · بیاض",
+  "short_name": "Bayāz",
+  "description": "A quiet personal notebook for reading, understanding and absorbing Urdu poetry.",
+  "id": "./",
+  "start_url": "./#/today",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "lang": "en",
+  "dir": "auto",
+  "background_color": "#f6f0e2",
+  "theme_color": "#f6f0e2",
+  "categories": ["books", "education", "lifestyle"],
+  "icons": [
+    {
+      "src": "icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ],
+  "shortcuts": [
+    { "name": "Today’s page", "url": "./#/today" },
+    { "name": "Capture a sher", "url": "./#/capture" },
+    { "name": "Library", "url": "./#/library" }
+  ]
+}

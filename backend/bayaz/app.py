@@ -1,0 +1,190 @@
+from collections.abc import Iterator
+from datetime import date
+from pathlib import Path
+from sqlite3 import Connection
+from typing import Annotated
+
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from . import youtube
+from .capture import (
+    CaptureInput, ClaimInput, InterpretationInput, ReadingInput, RecordingInput, Text,
+    add_claim, add_reading, add_recording, capture,
+)
+from .config import web_dir
+from .db import atomic, database
+from .domain import repository as repo
+from .export import export_jsonl, export_markdown
+from .resurface import daily_selection
+from .search.rank import search
+
+
+class YouTubeInput(BaseModel):
+    url: str
+
+
+class ChannelInput(YouTubeInput):
+    name: Text
+    tradition: str | None = None
+    notes: str | None = None
+
+
+def create_app(db_path: str | Path | None = None, static_dir: str | Path | None = None) -> FastAPI:
+    api = FastAPI(title="Bayāz (بیاض)", version="0.1.0")
+
+    def connection() -> Iterator[Connection]:
+        with database(db_path) as conn:
+            yield conn
+
+    Db = Annotated[Connection, Depends(connection)]
+    Day = Annotated[date | None, Query(alias="date")]
+
+    @api.exception_handler(repo.NotFound)
+    async def not_found(_: Request, error: repo.NotFound):
+        return JSONResponse({"detail": str(error)}, status_code=404)
+
+    @api.exception_handler(ValueError)
+    async def invalid_value(_: Request, error: ValueError):
+        return JSONResponse({"detail": str(error)}, status_code=422)
+
+    @api.exception_handler(youtube.YouTubeError)
+    async def youtube_failed(_: Request, error: youtube.YouTubeError):
+        return JSONResponse({"detail": str(error)}, status_code=502)
+
+    @api.get("/api/channels")
+    def channels(conn: Db):
+        return {"items": repo.list_channels(conn)}
+
+    @api.post("/api/channels", status_code=201)
+    def save_channel(payload: ChannelInput, conn: Db):
+        url, channel_id = youtube.channel_location(payload.url)
+        with atomic(conn):
+            channel = repo.create_channel(conn, payload.name.strip(), url, channel_id, payload.tradition, payload.notes)
+            if channel is None:
+                raise HTTPException(status_code=409, detail="This YouTube channel is already saved")
+            return channel
+
+    @api.get("/api/channels/{id}/videos")
+    def channel_videos(id: str, conn: Db, refresh: bool = False, limit: Annotated[int, Query(ge=1)] = 20):
+        with atomic(conn, write=False):
+            channel = repo.get_channel(conn, id)
+            videos = repo.cached_channel_videos(conn, id, limit)
+        if refresh or not videos:
+            fetched = youtube.fetch_channel_videos(channel["url"], limit)
+            with atomic(conn):
+                repo.replace_channel_videos(conn, id, fetched)
+                channel = repo.get_channel(conn, id)
+                videos = repo.cached_channel_videos(conn, id, limit)
+        for video in videos:
+            video["duration_label"] = youtube.video_duration_label(video["duration_s"])
+        return {"channel": channel, "items": videos}
+
+    @api.post("/api/youtube/inspect")
+    def inspect_youtube_video(payload: YouTubeInput):
+        return youtube.inspect_video(payload.url)
+
+    @api.get("/api/today")
+    def today(conn: Db, day: Day = None):
+        return daily_selection(conn, day)
+
+    @api.post("/api/today/next")
+    def next_verse(conn: Db, day: Day = None):
+        return daily_selection(conn, day, advance=True)
+
+    @api.get("/api/verses")
+    def verses(
+        conn: Db, motif: str = "", poet: str = "", work_id: str = "",
+        limit: Annotated[int, Query(ge=1)] = 50, offset: Annotated[int, Query(ge=0)] = 0,
+    ):
+        with atomic(conn, write=False):
+            return repo.list_verses(conn, motif=motif, poet=poet, work_id=work_id, limit=limit, offset=offset)
+
+    @api.get("/api/search")
+    def find(conn: Db, q: Annotated[str, Query(max_length=500)]):
+        with atomic(conn, write=False):
+            return search(conn, q)
+
+    @api.get("/api/verses/{verse_id}")
+    def verse_detail(verse_id: str, conn: Db) -> repo.VerseDetail:
+        with atomic(conn, write=False):
+            return repo.get_verse(conn, verse_id)
+
+    @api.post("/api/capture", status_code=201)
+    def capture_verse(payload: CaptureInput, conn: Db) -> repo.VerseDetail:
+        return capture(conn, payload)
+
+    @api.post("/api/verses/{verse_id}/dil")
+    def dil(verse_id: str, conn: Db):
+        with atomic(conn):
+            repo.record_event(conn, verse_id, "dil")
+            return {"dil_count": repo.activity(conn, verse_id)["dil_count"]}
+
+    @api.post("/api/verses/{verse_id}/visit")
+    def visit(verse_id: str, conn: Db):
+        with atomic(conn):
+            repo.record_event(conn, verse_id, "visit")
+        return {"ok": True}
+
+    @api.post("/api/verses/{verse_id}/interpretations")
+    def interpret(verse_id: str, payload: InterpretationInput, conn: Db):
+        with atomic(conn):
+            repo.record_event(conn, verse_id, "annotate")
+            return repo.add_interpretation(conn, verse_id, payload.kind, payload.body, payload.author)
+
+    @api.post("/api/verses/{verse_id}/readings")
+    def reading(verse_id: str, payload: ReadingInput, conn: Db):
+        with atomic(conn):
+            repo.require_verse(conn, verse_id)
+            return add_reading(conn, verse_id, payload)
+
+    @api.post("/api/verses/{verse_id}/recordings")
+    def recording(verse_id: str, payload: RecordingInput, conn: Db):
+        with atomic(conn):
+            return add_recording(conn, verse_id, payload)
+
+    @api.post("/api/verses/{verse_id}/claims")
+    def claim(verse_id: str, payload: ClaimInput, conn: Db):
+        with atomic(conn):
+            repo.require_verse(conn, verse_id)
+            return add_claim(conn, verse_id, payload)
+
+    @api.get("/api/motifs")
+    def motifs(conn: Db):
+        return {"items": repo.list_motifs(conn)}
+
+    @api.get("/api/poets")
+    def poets(conn: Db):
+        return {"items": repo.list_poets(conn)}
+
+    @api.get("/api/lughat")
+    def lughat(conn: Db):
+        with atomic(conn, write=False):
+            return {"items": repo.list_lexemes(conn)}
+
+    @api.get("/api/export/jsonl")
+    def jsonl(conn: Db):
+        return PlainTextResponse(export_jsonl(conn), media_type="application/x-ndjson")
+
+    @api.get("/api/export/markdown")
+    def markdown(conn: Db):
+        return PlainTextResponse(export_markdown(conn), media_type="text/markdown")
+
+    @api.get("/api/stats")
+    def stats(conn: Db):
+        return repo.stats(conn)
+
+    directory = Path(static_dir) if static_dir is not None else web_dir()
+    if directory.is_dir():
+        api.mount("/", StaticFiles(directory=directory, html=True), name="web")
+    else:
+        @api.get("/", include_in_schema=False)
+        def health():
+            return {"status": "ok", "service": "bayaz"}
+
+    return api
+
+
+app = create_app()

@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Bayāz · بیاض</title>
+  <meta name="description" content="Bayāz — a quiet personal notebook for reading, understanding and absorbing Urdu, Hindi and Sufi–Bhakti poetry.">
+  <meta name="theme-color" content="#f6f0e2">
+  <!-- Optional: point the reading room at a backend on another origin, e.g. the backend origin and port -->
+  <meta name="bayaz-api" content="">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+  <script>
+    /* Apply saved theme and Roman preference before first paint (no flash). */
+    try {
+      var t = localStorage.getItem('bayaz.theme');
+      if (t === 'dark' || t === 'light') document.documentElement.dataset.theme = t;
+      if (localStorage.getItem('bayaz.roman') === 'hidden') document.documentElement.classList.add('roman-hidden');
+    } catch (e) {}
+  </script>
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to reading</a>
+
+  <header class="masthead">
+    <div class="masthead-inner">
+      <a class="brand" href="#/today" aria-label="Bayāz — today’s page">
+        <span class="brand-ur" lang="ur" dir="rtl">بیاض</span>
+        <span class="brand-en">Bayāz</span>
+      </a>
+
+      <nav class="primary-nav" aria-label="Sections">
+        <a href="#/today" data-nav="today">Today</a>
+        <a href="#/library" data-nav="library">Library</a>
+        <a href="#/lughat" data-nav="lughat">Lughat</a>
+        <a href="#/channels" data-nav="channels">Channels</a>
+        <a href="#/capture" data-nav="capture">Capture</a>
+      </nav>
+
+      <div class="masthead-tools">
+        <button type="button" class="tool-btn" id="theme-toggle" aria-label="Switch to dark theme" title="Switch theme">
+          <span class="theme-glyph" aria-hidden="true">☾</span>
+        </button>
+        <details class="export-menu">
+          <summary class="tool-btn" aria-label="Export your Bayāz" title="Export">Export</summary>
+          <div class="export-panel" role="menu">
+            <a role="menuitem" href="/api/export/markdown" data-export="markdown" download>Markdown notebook <span class="mono">.md</span></a>
+            <a role="menuitem" href="/api/export/jsonl" data-export="jsonl" download>Full archive <span class="mono">.jsonl</span></a>
+          </div>
+        </details>
+      </div>
+    </div>
+  </header>
+
+  <main id="main" tabindex="-1" aria-live="polite">
+    <p class="quiet-state">Opening the notebook…</p>
+  </main>
+
+  <footer class="colophon">
+    <span lang="ur" dir="rtl">بیاض</span> · a private notebook of verses · <span class="mono">/</span> search · <span class="mono">Esc</span> close
+  </footer>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <noscript>
+    <p class="quiet-state">Bayāz needs JavaScript enabled to open its pages.</p>
+  </noscript>
+</body>
+</html>
