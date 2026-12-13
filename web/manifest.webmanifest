@@ -1,5 +1,5 @@
 {
-  "name": "Bayāz · بیاض",
+  "name": "बयाज़ · Bayāz",
   "short_name": "Bayāz",
   "description": "A quiet personal notebook for reading, understanding and absorbing Urdu poetry.",
   "id": "./",
@@ -22,7 +22,7 @@
   ],
   "shortcuts": [
     { "name": "Today’s page", "url": "./#/today" },
-    { "name": "Capture a sher", "url": "./#/capture" },
+    { "name": "Capture a verse", "url": "./#/capture" },
     { "name": "Library", "url": "./#/library" }
   ]
 }

@@ -68,6 +68,6 @@ def test_markdown_includes_originals_and_provenance(seeded):
     for text in (
         "اہلِ دیر و حرم رہ گئے", "Tere diwane kam rah gae", "Tere deewane kam reh gaye",
         "Fana Nizami Kanpuri (accepted)", "Fana Bulandshahri (disputed)",
-        "**Literal**", "**Majazi**", "**Haqiqi**", "Munni Begum", "#dair-o-haram",
+        "**English meaning**", "**Romantic love**", "**Spiritual love**", "Munni Begum", "#dair-o-haram",
     ):
         assert text in markdown

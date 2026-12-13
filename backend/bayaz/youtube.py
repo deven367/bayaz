@@ -9,6 +9,7 @@ import unicodedata
 from urllib.parse import SplitResult, parse_qs, urlsplit
 
 from .domain import repository
+from .search.normalize import normalize
 
 WATCH_URL = "https://www.youtube.com/watch?v="
 HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be"}
@@ -17,8 +18,12 @@ VIDEO_ID = re.compile(r"[A-Za-z0-9_-]+")
 CUE_TIME = r"(?:[0-9]{2,}:)?[0-5][0-9]:[0-5][0-9]\.[0-9]{3}"
 CUE_TIMING = re.compile(rf"^({CUE_TIME})[ \t]+-->[ \t]+({CUE_TIME})(?:[ \t]+.*)?$")
 CREDITS = {
-    "poet": ("Poet",),
-    "performer": ("Recital", "Vocals & Harmonium", "Vocals", "Lead Vocalist"),
+    "poet": ("Poet", "Poetry by", "Lyrics by", "Lyricist", "शायर", "कवि", "شاعر"),
+    "performer": (
+        "Recital", "Vocals & Harmonium", "Vocals", "Lead Vocalist", "Vocalist", "Singer",
+        "Singers", "Sung by", "Performed by", "Performer", "Qawwal", "Qawwals", "Artist", "Artist(s)",
+        "Artists", "गायक", "गायिका", "स्वर", "گلوکار", "قوال",
+    ),
     "translator": ("Translation",),
     "location": ("Shot on Location at", "Place of Recording", "Shot on Location in"),
     "recorded_date": ("Date",),
@@ -106,7 +111,9 @@ def parse_description_credits(description: str) -> dict:
     credits = dict.fromkeys(CREDITS)
     for field, labels in CREDITS.items():
         for label in labels:
-            separator = r"[ \t]*:[ \t]*" if not label.startswith("Shot on Location") else r"(?:[ \t]*:[ \t]*|[ \t]+)"
+            separator = r"[ \t]*[:：–—-][ \t]*"
+            if label.startswith("Shot on Location") or label.endswith(" by"):
+                separator = rf"(?:{separator}|[ \t]+)"
             match = re.search(rf"^[ \t]*{re.escape(label)}{separator}([^\n\r]+)", description, re.I | re.M)
             if match and match[1].strip():
                 credits[field] = match[1].strip()
@@ -119,6 +126,54 @@ def parse_description_credits(description: str) -> dict:
     archive_url = (archive[1] or archive[2]) if archive else None
     credits["archive_url"] = archive_url.rstrip(".,;)]") if archive_url else None
     return credits
+
+
+def title_performer(title: str, channel: str | None) -> str | None:
+    # The two seeded archives use both "'Song' sings Name" and "Song - Name - DJ2016".
+    parts = re.split(r"\s*[|｜]\s*|\s+[-–—~]\s+", title)
+    for part in parts:
+        match = re.search(
+            r"(?:\b(?:sung by|performed by|rendered by|recited by)|['’”\"]\s+sings?"
+            r"|^(?:vocals?|singer|artist)\b|\b(?:vocals?|singer|artist)(?=:))(?:\s*:\s*|\s+)(.+)",
+            part, re.I,
+        )
+        if match:
+            return match[1]
+    for part in parts:
+        match = re.search(r"\bby\s+(.+)", part, re.I)
+        if match and not re.search(r"\b(written|poetry|lyrics|composed|poem|kalam|words|film|directed)\s+$",
+                                   part[:match.start()], re.I):
+            return match[1]
+    for part in reversed(parts[1:]):
+        if re.fullmatch(r"(?:DJ\s*)?\d{4}|(?:official\s+)?(?:video|audio|live|lyrics)|.* Gharana", part, re.I):
+            continue
+        if re.search(r"\b(?:qawwals?|ustad|pandit|brothers)\b", part, re.I):
+            return part
+        if channel == "The Dream Journey" and re.search(r"\b(?:Khan|Ali|Niazi|Nizami|Saami|Raza)\b", part):
+            return part
+    return None
+
+
+def video_credits(info: dict) -> tuple[dict, str | None]:
+    credits = parse_description_credits(info.get("description") or "")
+    artists = info.get("artists")
+    channel = info.get("channel") or info.get("uploader") or ""
+    candidates = [
+        ("description", credits["performer"]),
+        ("artist metadata", " & ".join(a for a in artists if isinstance(a, str)) if isinstance(artists, list) else None),
+        ("artist metadata", info.get("artist")),
+        ("title", title_performer(info.get("title") or "", channel)),
+        ("artist channel", channel.removesuffix(" - Topic") if channel.endswith(" - Topic") else None),
+    ]
+    credits["performer"] = None
+    for source, value in candidates:
+        if not isinstance(value, str):
+            continue
+        name = re.split(r"[|#@]|https?://|\s+\(", value, maxsplit=1)[0].strip(" \t:-–—")
+        if name and name.casefold() not in {"unknown", "various artists", "n/a", "unknown artist"}:
+            credits["performer"] = name
+            return credits, source
+    return credits, None
 
 
 def cue_ms(value: str) -> int:
@@ -139,6 +194,7 @@ def parse_vtt(vtt_text: str) -> list[dict]:
             continue
         start_ms, end_ms = map(cue_ms, timing.groups())
         text = " ".join(unescape(re.sub(r"<[^>]*>", "", " ".join(lines[timing_index + 1:]))).split())
+        text = re.sub(r"</?(?:i|b|u)>", "", text, flags=re.I).strip()
         if text and end_ms >= start_ms:
             cues.append({
                 "start_ms": start_ms, "end_ms": end_ms, "timestamp_label": repository.timestamp_label(start_ms),
@@ -183,6 +239,55 @@ def align_subtitles(tracks: dict[str, list[dict]], tolerance_ms: int = 1500) -> 
     return segments
 
 
+def group_subtitles(segments: list[dict]) -> list[dict]:
+    """Keep first performance order and every cue index, including later refrains."""
+    groups = []
+    by_text = {}
+    index = 0
+    while index < len(segments):
+        first = index
+        cue = segments[index]
+        # A short lead-in often reappears at the start of the next, complete caption.
+        while index + 1 < len(segments):
+            following = segments[index + 1]
+            lang = "hi" if cue.get("hi") else "ur"
+            prefix = normalize(cue.get(lang) or "")
+            words = len(prefix.split())
+            unfinished = (cue.get(lang) or "").endswith(("…", "..."))
+            if (words < 3 or not normalize(following.get(lang) or "").startswith(prefix + " ")
+                    or (not unfinished and (words < 4 or following["start_ms"] - cue["end_ms"] > 5000))
+                    or any(cue.get(k) and not following.get(k) for k in LANGUAGES)):
+                break
+            index += 1
+            cue = following
+
+        keys = {lang: normalize(cue[lang]) for lang in LANGUAGES if cue.get(lang)}
+        # A shared translation or rhyme is not evidence that two originals are identical.
+        originals = [lang for lang in ("hi", "ur") if keys.get(lang)] or ["en"]
+        group = None
+        for lang in originals:
+            if not keys.get(lang):
+                continue
+            candidate = by_text.get((lang, keys[lang]))
+            if candidate and all(not candidate.get(k) or normalize(candidate[k]) == keys[k] for k in originals):
+                group = candidate
+                break
+        if group is None:
+            group = dict(cue, start_ms=segments[first]["start_ms"],
+                         timestamp_label=segments[first]["timestamp_label"], indices=[], starts_ms=[])
+            groups.append(group)
+        group["indices"].extend(range(first, index + 1))
+        group["starts_ms"].append(segments[first]["start_ms"])
+        for lang in keys:
+            if not group.get(lang):
+                group[lang] = cue[lang]
+        for lang in originals:
+            if keys.get(lang):
+                by_text[lang, keys[lang]] = group
+        index += 1
+    return groups
+
+
 def inspect_video(url: str, *, runner: Runner | None = None) -> dict:
     canonical_url = video_location(url)
     runner = runner or run_ytdlp
@@ -212,13 +317,15 @@ def inspect_video(url: str, *, runner: Runner | None = None) -> dict:
     description = info.get("description") or ""
     duration = info.get("duration")
     duration_ms = round(duration * 1000) if duration is not None else None
+    credits, performer_source = video_credits(info)
+    segments = align_subtitles(tracks)
     return {
         "video_id": video_id, "url": WATCH_URL + video_id, "title": info.get("title") or video_id,
         "channel": info.get("channel") or info.get("uploader"), "channel_url": info.get("channel_url"),
         "channel_id": info.get("channel_id"),
         "duration_ms": duration_ms, "duration_label": repository.timestamp_label(duration_ms),
-        "credits": parse_description_credits(description), "description": description,
-        "subtitle_languages": languages, "segments": align_subtitles(tracks),
+        "credits": credits, "performer_source": performer_source, "description": description,
+        "subtitle_languages": languages, "segments": segments, "subtitle_groups": group_subtitles(segments),
     }
 
 

@@ -9,10 +9,10 @@ from fastapi.responses import JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import youtube
+from . import authors, youtube
 from .capture import (
     CaptureInput, ClaimInput, InterpretationInput, ReadingInput, RecordingInput, Text,
-    add_claim, add_reading, add_recording, capture,
+    WebURL, YouTubeAdd, add_claim, add_reading, add_recording, add_youtube, capture,
 )
 from .config import web_dir
 from .db import atomic, database
@@ -24,6 +24,21 @@ from .search.rank import search
 
 class YouTubeInput(BaseModel):
     url: str
+
+
+class AuthorLookup(BaseModel):
+    reading_id: str | None = None
+    script: str | None = None
+    line_no: int | None = None
+
+
+class AuthorEvidence(BaseModel):
+    reading_id: Text
+    person_name: Text
+    source_title: Text
+    url: WebURL
+    script: Text
+    line_numbers: list[int]
 
 
 class ChannelInput(YouTubeInput):
@@ -102,6 +117,10 @@ def create_app(db_path: str | Path | None = None, static_dir: str | Path | None 
         repo.record_video_inspection(conn, result)
         return result
 
+    @api.post("/api/youtube/add")
+    def add_youtube_selection(payload: YouTubeAdd, conn: Db):
+        return add_youtube(conn, payload)
+
     @api.get("/api/today")
     def today(conn: Db, day: Day = None):
         return daily_selection(conn, day)
@@ -166,6 +185,15 @@ def create_app(db_path: str | Path | None = None, static_dir: str | Path | None 
         with atomic(conn):
             repo.require_verse(conn, verse_id)
             return add_claim(conn, verse_id, payload)
+
+    @api.post("/api/verses/{verse_id}/authors")
+    def find_authors(verse_id: str, payload: AuthorLookup, conn: Db):
+        return authors.find_authors(conn, verse_id, **payload.model_dump())
+
+    @api.post("/api/verses/{verse_id}/author-evidence")
+    def save_author_evidence(verse_id: str, payload: AuthorEvidence, conn: Db):
+        with atomic(conn):
+            return authors.save_evidence(conn, verse_id, **payload.model_dump())
 
     @api.get("/api/motifs")
     def motifs(conn: Db):

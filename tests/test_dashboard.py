@@ -41,7 +41,7 @@ def test_migration_005_upgrades_existing_database_and_imports_old_jsonl(tmp_path
         entries = [{"table": table, "row": dict(old.execute(f"SELECT * FROM {table}").fetchone())}
                    for table in ("channel", "channel_video")]
     with database(path) as migrated, database(":memory:") as restored:
-        assert migrated.execute("PRAGMA user_version").fetchone()[0] == 5
+        assert migrated.execute("PRAGMA user_version").fetchone()[0] == 6
         assert import_jsonl(restored, map(json.dumps, [{"format": "bayaz", "version": 1}, *entries])) == {
             "channel": 1, "channel_video": 1,
         }
@@ -277,7 +277,7 @@ def test_cli_stats_sync_and_youtube_inspection(tmp_path, monkeypatch, capsys):
     assert "2 2 1 0 0 0" in " ".join(capsys.readouterr().out.split())
     assert main(["stats"]) == 0
     output = capsys.readouterr().out
-    assert all(label in output for label in ("Bayāz archive", "Dil hearts", "Scripts", "Verse coverage", "Haqiqi", "Catalog"))
+    assert all(label in output for label in ("Bayāz archive", "Hearts given", "Scripts", "Verse coverage", "Spiritual love", "Catalog"))
     assert "Catalog 2 2 1 0 0 0" in " ".join(output.split())
 
 

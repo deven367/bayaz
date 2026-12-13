@@ -36,13 +36,13 @@ def parser() -> argparse.ArgumentParser:
     today.add_argument("--date", type=date.fromisoformat)
     today.add_argument("--next", action="store_true", help="Show another verse today")
 
-    find = commands.add_parser("search", help="Search Roman Urdu, Urdu, or Hindi")
+    find = commands.add_parser("search", help="Search Devanagari, Roman or Urdu script")
     find.add_argument("query")
 
     add = commands.add_parser("capture", help="Capture a verse interactively or with flags")
     add.add_argument("--roman", action="append", help="Roman line (repeat for each line)")
     add.add_argument("--urdu", action="append", help="Urdu line (repeat for each line)")
-    add.add_argument("--hindi", action="append", help="Hindi line (repeat for each line)")
+    add.add_argument("--hindi", action="append", help="Devanagari line (repeat for each line)")
     add.add_argument("--poet")
     add.add_argument("--source")
     add.add_argument("--source-url")
@@ -52,6 +52,7 @@ def parser() -> argparse.ArgumentParser:
     add.add_argument("--performer")
     add.add_argument("--recording-url")
     add.add_argument("--timestamp")
+    add.add_argument("--literal", help="English meaning of the verse")
     add.add_argument("--note")
 
     export = commands.add_parser("export", help="Write the collection to stdout")
@@ -62,27 +63,30 @@ def parser() -> argparse.ArgumentParser:
     return cli
 
 
+def prompt_lines(script: str) -> list[str]:
+    print(f"Enter {script} lines, then a blank line. Press Enter to skip.", file=sys.stderr)
+    lines = []
+    while line := sys.stdin.readline().strip():
+        lines.append(line)
+    return lines
+
+
 def capture_input(args: argparse.Namespace) -> CaptureInput:
-    roman = args.roman
-    urdu = args.urdu
-    hindi = args.hindi
-    poet = args.poet
+    roman, urdu, hindi = args.roman, args.urdu, args.hindi
+    poet, literal = args.poet, args.literal
     if roman is None and urdu is None and hindi is None:
-        roman = []
-        print("Enter Roman lines, then a blank line.", file=sys.stderr)
-        while line := input().strip():
-            roman.append(line)
         if sys.stdin.isatty():
-            print("Enter Urdu lines, then a blank line, or skip with Enter.", file=sys.stderr)
-            urdu = []
-            while line := input().strip():
-                urdu.append(line)
-        if poet is None and sys.stdin.isatty():
-            poet = input("Poet (optional): ").strip() or None
+            hindi = prompt_lines("Devanagari")
+            roman = prompt_lines("Roman")
+            literal = literal or input("English meaning (optional): ").strip() or None
+            urdu = prompt_lines("Urdu")
+            poet = poet or input("Poet (optional): ").strip() or None
+        else:
+            roman = prompt_lines("Roman")
 
     return CaptureInput(
         roman_lines=roman, urdu_lines=urdu, hindi_lines=hindi, poet_name=poet, source_title=args.source,
-        source_url=args.source_url, work_title=args.work, radif=args.radif, personal_note=args.note,
+        source_url=args.source_url, work_title=args.work, radif=args.radif, personal_note=args.note, literal=literal,
         motifs=args.motif, recording_performer=args.performer, recording_url=args.recording_url,
         timestamp=args.timestamp,
     )
@@ -95,12 +99,19 @@ def print_today(pick: dict) -> None:
         return
     reading = next(item for item in verse["readings"] if item["id"] == verse["preferred_reading_id"])
     print(pick["date"])
-    for script in ("ur", "hi", "roman"):
+    for script in ("hi", "roman"):
         for line in reading["lines"]:
             if line["script"] == script:
                 print(line["text"])
-    if verse["claims"]:
-        print(f"— {verse['claims'][0]['person_name']} ({verse['claims'][0]['status']})")
+    for note in verse["interpretations"]:
+        if note["kind"] == "literal":
+            print(f"English meaning: {note['body']}")
+    for line in reading["lines"]:
+        if line["script"] == "ur":
+            print(line["text"])
+    author = next((c for c in verse["claims"] if c["relation"] == "authorship" and c["status"] != "rejected"), None)
+    if author:
+        print(f"— {author['person_name']} ({author['status']})")
     print(pick["reason"])
 
 
@@ -112,7 +123,7 @@ def print_video(video: dict) -> None:
             print(f"{key.replace('_', ' ').capitalize()}: {value}")
     print("Manual subtitles: " + (", ".join(video["subtitle_languages"]) or "none"))
     for segment in video["segments"][:10]:
-        lines = [f"{lang}: {segment[lang]}" for lang in youtube.LANGUAGES if segment[lang]]
+        lines = [f"{lang}: {segment[lang]}" for lang in ("hi", "en", "ur") if segment.get(lang)]
         print(f"[{segment['timestamp_label']}] " + " | ".join(lines))
 
 
@@ -121,17 +132,21 @@ def print_dashboard(result: dict) -> None:
     print("Bayāz archive")
     for label, key in (
         ("Verses", "verses"), ("Works", "works"), ("Poets", "poets"), ("Performers", "performers"),
-        ("Motifs", "motifs"), ("Lughat words", "lexemes"), ("Recordings", "recordings"),
-        ("Occurrences", "occurrences"), ("Personal reflections", "reflections"), ("Dil hearts", "total_dil"),
+        ("Motifs", "motifs"), ("Glossary words", "lexemes"), ("Recordings", "recordings"),
+        ("Occurrences", "occurrences"), ("Personal reflections", "reflections"), ("Hearts given", "total_dil"),
         ("Visited verses", "visited_verses"), ("Unvisited verses", "unvisited_verses"),
     ):
         print(f"  {label:<22} {overview[key]:>6,}")
     print("\nScripts")
-    for script, count in result["scripts"].items():
-        print(f"  {script.capitalize():<22} {count:>6,}")
+    for script, name in (("hindi", "Devanagari"), ("roman", "Roman"), ("urdu", "Urdu"), ("multilingual", "Multiple scripts")):
+        print(f"  {name:<22} {result['scripts'][script]:>6,}")
     print("\nVerse coverage")
+    labels = {
+        "with_haqiqi": "Spiritual love", "with_majazi": "Romantic love",
+        "with_lughat": "Glossary", "with_literal": "English meaning",
+    }
     for key, count in result["coverage"].items():
-        label = key.removeprefix("with_").replace("_", " ").capitalize()
+        label = labels.get(key, key.removeprefix("with_").replace("_", " ").capitalize())
         print(f"  {label:<22} {count:>6,}")
 
     channels = result["channels"]
@@ -189,8 +204,16 @@ def main(argv: list[str] | None = None) -> int:
                 if not items:
                     print("No matches.")
                 for item in items:
-                    poet = item["verse"]["poet_name"] or "Unattributed"
-                    print(f"{item['score']:g} {item['match_kind']}  {item['matched_text']} — {poet}")
+                    verse = item["verse"]
+                    poet = verse["poet_name"] or "Unattributed"
+                    first = (verse["hindi_lines"] or verse["roman_lines"] or [item["matched_text"]])[0]
+                    print(f"{item['score']:g} {item['match_kind']}  {first} — {poet}")
+                    if verse["roman_lines"] and verse["hindi_lines"]:
+                        print(verse["roman_lines"][0])
+                    if verse["literal"]:
+                        print(verse["literal"])
+                    if item["matched_text"] not in (first, *verse["roman_lines"][:1]):
+                        print(f"Matched: {item['matched_text']}")
             elif args.command == "capture":
                 verse = capture(conn, capture_input(args))
                 print(f"Captured {verse['id']}")

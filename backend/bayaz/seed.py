@@ -1,9 +1,11 @@
+from collections.abc import Sequence
 from sqlite3 import Connection
 from uuid import UUID, uuid5
 
 from .capture import CaptureInput, ReadingInput, RecordingInput, add_reading, add_recording, insert_capture
 from .db import atomic
 from .domain import repository as repo
+from .search.index import index_reading
 
 FANA = "Fana Nizami Kanpuri"
 GHALIB = "Mirza Ghalib"
@@ -34,11 +36,12 @@ SEED_CHANNELS = (
     ),
 )
 
-# Each entry transcribes the supplied edition, followed by three editorial interpretations.
+# The Devanagari lines are editorial transliterations of the Urdu text.
 VERSES = (
     (
         FANA, ("Ahl-e-dair-o-haram rah gae", "Tere diwane kam rah gae"),
         ("اہلِ دیر و حرم رہ گئے", "ترے دیوانے کم رہ گئے"),
+        ("अहल-ए-दैर-ओ-हरम रह गए", "तिरे दीवाने कम रह गए"),
         ("dair-o-haram", "fana"),
         (
             "The people of the temple and sanctuary remain. Few of your devotees are left.",
@@ -49,6 +52,7 @@ VERSES = (
     (
         FANA, ("Mit gae manzilon ke nishan", "Sirf naqsh-e-qadam rah gae"),
         ("مٹ گئے منزلوں کے نشاں", "صرف نقشِ قدم رہ گئے"),
+        ("मिट गए मंज़िलों के निशाँ", "सिर्फ़ नक़्श-ए-क़दम रह गए"),
         ("safar",),
         (
             "The signs of the destinations have vanished. Only footprints remain.",
@@ -59,6 +63,7 @@ VERSES = (
     (
         FANA, ("Hum ne har shai sanwari magar", "Un ki zulfon ke kham rah gae"),
         ("ہم نے ہر شے سنواری مگر", "ان کی زلفوں کے خم رہ گئے"),
+        ("हम ने हर शै सँवारी मगर", "उन की ज़ुल्फ़ों के ख़म रह गए"),
         ("aaina",),
         (
             "We set everything in order, but the bends in the beloved's curls remained.",
@@ -69,6 +74,7 @@ VERSES = (
     (
         FANA, ("Be-takalluf wo auron se hain", "Naz uthane ko hum rah gae"),
         ("بے تکلف وہ اوروں سے ہیں", "ناز اٹھانے کو ہم رہ گئے"),
+        ("बे-तकल्लुफ़ वो औरों से हैं", "नाज़ उठाने को हम रह गए"),
         ("dard",),
         (
             "The beloved is at ease with others. We are left to indulge their airs.",
@@ -79,6 +85,7 @@ VERSES = (
     (
         FANA, ("Rind jannat mein ja bhi chuke", "Waiz-e-mohtaram rah gae"),
         ("رند جنت میں جا بھی چکے", "واعظِ محترم رہ گئے"),
+        ("रिंद जन्नत में जा भी चुके", "वाइज़-ए-मोहतरम रह गए"),
         ("rind-waiz", "dair-o-haram"),
         (
             "The drinkers have already entered paradise. The respected preacher has been left behind.",
@@ -89,6 +96,7 @@ VERSES = (
     (
         FANA, ("Dekh kar teri taswir ko", "Aaina ban ke hum rah gae"),
         ("دیکھ کر تیری تصویر کو", "آئینہ بن کے ہم رہ گئے"),
+        ("देख कर तेरी तस्वीर को", "आईना बन के हम रह गए"),
         ("aaina", "fana"),
         (
             "Having looked at your portrait, we remained there, turned into a mirror.",
@@ -99,6 +107,7 @@ VERSES = (
     (
         FANA, ("Ai Fana teri taqdir mein", "Sari duniya ke gham rah gae"),
         ("اے فناؔ تیری تقدیر میں", "ساری دنیا کے غم رہ گئے"),
+        ("ऐ फ़ना तेरी तक़दीर में", "सारी दुनिया के ग़म रह गए"),
         ("fana", "dard"),
         (
             "O Fana, all the world's sorrows were left in your fate.",
@@ -109,6 +118,7 @@ VERSES = (
     (
         FANA, ("Jab bhi khat likhne baithe unhein", "Sirf le kar qalam rah gae"),
         ("جب بھی خط لکھنے بیٹھے انہیں", "صرف لے کر قلم رہ گئے"),
+        ("जब भी ख़त लिखने बैठे उन्हें", "सिर्फ़ ले कर क़लम रह गए"),
         ("dard",),
         (
             "Whenever we sat down to write to them, all we did was take the pen in hand.",
@@ -119,6 +129,7 @@ VERSES = (
     (
         FANA, ("Paas manzil ke maut aa gayi", "Jab sirf do qadam rah gae"),
         ("پاس منزل کے موت آ گئی", "جب صرف دو قدم رہ گئے"),
+        ("पास मंज़िल के मौत आ गई", "जब सिर्फ़ दो क़दम रह गए"),
         ("safar", "fana"),
         (
             "Death came near the destination, when only two steps remained.",
@@ -129,6 +140,7 @@ VERSES = (
     (
         GHALIB, ("Dair nahi haram nahi dar nahi aastaan nahi", "Baithe hain rahguzar pe hum ghair hamein uthaye kyun"),
         ("دیر نہیں حرم نہیں در نہیں آستاں نہیں", "بیٹھے ہیں رہگزر پہ ہم غیر ہمیں اٹھائیں کیوں"),
+        ("दैर नहीं हरम नहीं दर नहीं आस्ताँ नहीं", "बैठे हैं रहगुज़र पे हम ग़ैर हमें उठाएँ क्यूँ"),
         ("dair-o-haram", "fana"),
         (
             "This is no temple, sanctuary, door, or threshold. We are on the road. Why should strangers make us move?",
@@ -139,6 +151,7 @@ VERSES = (
     (
         MIR, ("Dair-o-haram se guzre ab dil hai ghar hamara", "Hai khatm us aable par sair-o-safar hamara"),
         ("دیر و حرم سے گزرے اب دل ہے گھر ہمارا", "ہے ختم اس آبلے پر سیر و سفر ہمارا"),
+        ("दैर-ओ-हरम से गुज़रे अब दिल है घर हमारा", "है ख़त्म उस आबले पर सैर-ओ-सफ़र हमारा"),
         ("dair-o-haram", "safar"),
         (
             "We passed beyond temple and sanctuary. The heart is now our home, and our journey ends at that blister.",
@@ -149,6 +162,7 @@ VERSES = (
     (
         GHALIB, ("Ishrat-e-qatra hai darya mein fana ho jana", "Dard ka had se guzarna hai dawa ho jana"),
         ("عشرتِ قطرہ ہے دریا میں فنا ہو جانا", "درد کا حد سے گزرنا ہے دوا ہو جانا"),
+        ("इशरत-ए-क़तरा है दरिया में फ़ना हो जाना", "दर्द का हद से गुज़रना है दवा हो जाना"),
         ("fana", "dard"),
         (
             "The drop's delight is to dissolve into the river. Pain passing its limit becomes medicine.",
@@ -186,8 +200,33 @@ LEXEMES = (
 )
 
 
+DEVANAGARI_WORDS = {
+    "dair": "दैर", "haram": "हरम", "deewane": "दीवाने", "naqsh-e-qadam": "नक़्श-ए-क़दम",
+    "kham": "ख़म", "naaz": "नाज़", "rind": "रिंद", "waiz": "वाइज़", "aaina": "आईना",
+    "fana": "फ़ना", "gham": "ग़म", "qalam": "क़लम", "manzil": "मंज़िल", "aastaan": "आस्ताँ",
+    "ishrat": "इशरत",
+}
+SUNG_ROMAN = ("Ahl-e-dair-o-haram reh gaye", "Tere deewane kam reh gaye")
+SUNG_HINDI = ("अहल-ए-दैर-ओ-हरम रह गए", "तेरे दीवाने कम रह गए")
+
+
 def seed_verse_id(position: int) -> str:
     return str(uuid5(SEED_NAMESPACE, f"verse:{position}"))
+
+
+def fill_devanagari(conn: Connection, verse_id: str, roman: Sequence[str], hindi: Sequence[str]) -> None:
+    """Upgrade only matching seed readings without touching annotations or existing lines."""
+    for (reading_id,) in conn.execute("SELECT id FROM reading WHERE verse_id = ?", (verse_id,)):
+        lines = repo.get_reading(conn, reading_id)["lines"]
+        if any(line["script"] == "hi" for line in lines):
+            continue
+        if [line["text"] for line in lines if line["script"] == "roman"] != list(roman):
+            continue
+        conn.executemany(
+            "INSERT INTO reading_line (reading_id, line_no, script, text) VALUES (?, ?, 'hi', ?)",
+            [(reading_id, i, text) for i, text in enumerate(hindi, 1)],
+        )
+        index_reading(conn, reading_id)
 
 
 def load_seed(conn: Connection) -> int:
@@ -195,7 +234,12 @@ def load_seed(conn: Connection) -> int:
         added = _load_seed(conn)
         seed_channels(conn)
         upgrade_matla_recording(conn)
-        return added + seed_channel_verses(conn)
+        added += seed_channel_verses(conn)
+        conn.executemany(
+            "UPDATE lexeme SET headword_hi = ? WHERE id = ? AND headword_hi IS NULL",
+            [(hi, str(uuid5(SEED_NAMESPACE, f"lexeme:{roman}"))) for roman, hi in DEVANAGARI_WORDS.items()],
+        )
+        return added
 
 
 def _load_seed(conn: Connection) -> int:
@@ -230,9 +274,12 @@ def _load_seed(conn: Connection) -> int:
     """, (work_id, WORK_TITLE))
 
     added = 0
-    for index, (poet, roman, urdu, motifs, notes) in enumerate(VERSES, start=1):
+    for index, (poet, roman, urdu, hindi, motifs, notes) in enumerate(VERSES, start=1):
         verse_id = seed_verse_id(index)
         if conn.execute("SELECT 1 FROM verse WHERE id = ?", (verse_id,)).fetchone():
+            fill_devanagari(conn, verse_id, roman, hindi)
+            if index == 1:
+                fill_devanagari(conn, verse_id, SUNG_ROMAN, SUNG_HINDI)
             continue
         stage = 8 <= index <= 9
         source_title, source_url = SOURCES.get(index, ("Rekhta", REKHTA_GHAZAL))
@@ -240,7 +287,7 @@ def _load_seed(conn: Connection) -> int:
             source_title, source_url = "The Khusrau Circle · stage tradition", STAGE_SOURCE
         role = {1: "matla", 7: "maqta", 8: "stage_addition", 9: "stage_addition"}.get(index, "body")
         insert_capture(conn, CaptureInput(
-            roman_lines=roman, urdu_lines=urdu, poet_name=poet,
+            roman_lines=roman, urdu_lines=urdu, hindi_lines=hindi, poet_name=poet,
             attribution_status="traditional" if stage else "accepted",
             source_title=source_title, source_url=source_url, motifs=motifs,
             work_title=WORK_TITLE if index <= 9 else None, radif="rah gae" if index <= 9 else None,
@@ -259,7 +306,7 @@ def _load_seed(conn: Connection) -> int:
 def seed_matla(conn: Connection, verse_id: str, urdu: list[str]) -> None:
     performed = add_reading(conn, verse_id, ReadingInput(
         kind="performed", source_label="As sung",
-        roman_lines=["Ahl-e-dair-o-haram reh gaye", "Tere deewane kam reh gaye"], urdu_lines=urdu,
+        roman_lines=SUNG_ROMAN, hindi_lines=SUNG_HINDI, urdu_lines=urdu,
     ))
     claim = repo.add_claim(
         conn, verse_id, "Fana Bulandshahri", "disputed",
@@ -334,6 +381,11 @@ def seed_channel_verses(conn: Connection) -> int:
                     "Jab ahl-e-khirad dair-o-haram dhoondh rahe the",
                     "Diwane tera naqsh-e-qadam dhoondh rahe the",
                 ],
+                hindi_lines=["जब अहल-ए-ख़िरद दैर-ओ-हरम ढूँढ रहे थे", "दीवाने तिरा नक़्श-ए-क़दम ढूँढ रहे थे"],
+                literal=(
+                    "While the wise were searching for the temple and the sanctuary, "
+                    "the lovers were searching for your footprints."
+                ),
                 poet_name="Munshi Raziuddin Ahmed Khan", attribution_status="traditional",
                 source_title="The Dream Journey", source_url=YOUTUBE_WATCH + RAZI_VIDEO_ID,
                 motifs=["dair-o-haram", "safar"], reading_kind="performed",
@@ -379,6 +431,12 @@ def seed_channel_verses(conn: Connection) -> int:
     for index, (payload, video_id, performer, title, timestamp, role) in enumerate(entries, start=13):
         verse_id = seed_verse_id(index)
         if conn.execute("SELECT 1 FROM verse WHERE id = ?", (verse_id,)).fetchone():
+            if index == 13:
+                fill_devanagari(conn, verse_id, payload.roman_lines, payload.hindi_lines)
+                if not conn.execute(
+                    "SELECT 1 FROM interpretation WHERE verse_id = ? AND kind = 'literal'", (verse_id,)
+                ).fetchone():
+                    repo.add_interpretation(conn, verse_id, "literal", payload.literal, None)
             continue
         verse = insert_capture(conn, payload, verse_id)
         if index == 13:

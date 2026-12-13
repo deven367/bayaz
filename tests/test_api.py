@@ -12,7 +12,7 @@ DETAIL_FIELDS = {
     "recordings", "work_siblings",
 }
 SUMMARY_FIELDS = {
-    "id", "kind", "roman_lines", "urdu_lines", "hindi_lines", "poet_name", "attribution_status",
+    "id", "kind", "roman_lines", "urdu_lines", "hindi_lines", "literal", "poet_name", "attribution_status",
     "work_title", "role", "radif", "motifs", "dil_count", "has_variants", "recording_count",
 }
 
@@ -56,7 +56,7 @@ def test_verse_listing_search_and_detail(client):
     assert set(matla["readings"][0]["lines"][0]) == {"line_no", "script", "text"}
     assert set(matla["claims"][0]) == {"id", "relation", "person_name", "status", "rationale", "evidence"}
     assert set(matla["claims"][0]["evidence"][0]) == {"source_title", "url", "stance", "locator"}
-    assert set(matla["work_siblings"][0]) == {"id", "position", "role", "roman_first_line"}
+    assert set(matla["work_siblings"][0]) == {"id", "position", "role", "hindi_first_line", "roman_first_line", "urdu_first_line"}
     assert set(matla["recordings"][0]) == {
         "occurrence_id", "recording_id", "performer", "title", "url",
         "role", "start_ms", "end_ms", "timestamp_label",
@@ -72,6 +72,8 @@ def test_verse_listing_search_and_detail(client):
     assert set(item) == {"verse", "score", "match_kind", "matched_text"}
     assert set(item["verse"]) == SUMMARY_FIELDS
     assert item["verse"]["id"] == matla["id"]
+    assert item["verse"]["literal"].startswith("The people of the temple")
+    assert matla["work_siblings"][0]["hindi_first_line"] == page["items"][0]["hindi_lines"][0]
     assert client.get("/api/verses/unknown").status_code == 404
 
 
@@ -134,10 +136,12 @@ def test_directories_exports_stats_and_validation(client):
     assert set(motif) == {"id", "slug", "label", "verse_count"}
     poet = client.get("/api/poets").json()["items"][0]
     assert set(poet) == {"id", "name", "takhallus", "verse_count"}
-    keys = {"id", "headword_roman", "headword_ur", "origin", "gloss", "resonance", "verses"}
+    keys = {"id", "headword_roman", "headword_ur", "headword_hi", "origin", "gloss", "resonance", "verses"}
     lexeme = next(x for x in client.get("/api/lughat").json()["items"] if x["headword_roman"] == "deewane")
     assert set(lexeme) == keys
-    assert set(lexeme["verses"][0]) == {"id", "roman_first_line", "urdu_first_line", "poet_name"}
+    assert lexeme["headword_hi"] == "दीवाने"
+    assert lexeme["verses"][0]["hindi_first_line"]
+    assert set(lexeme["verses"][0]) == {"id", "hindi_first_line", "roman_first_line", "urdu_first_line", "poet_name"}
 
     assert client.get("/api/stats").json()["verses"] == 15
     jsonl = client.get("/api/export/jsonl")

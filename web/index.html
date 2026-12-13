@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>Bayāz · بیاض</title>
+  <title>बयाज़ · Bayāz</title>
   <meta name="description" content="Bayāz — a quiet personal notebook for reading, understanding and absorbing Urdu, Hindi and Sufi–Bhakti poetry.">
   <meta name="theme-color" content="#f6f0e2">
   <!-- Optional: point the reading room at a backend on another origin, e.g. the backend origin and port -->
@@ -12,11 +12,11 @@
   <link rel="icon" href="icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="styles.css">
   <script>
-    /* Apply saved theme and Roman preference before first paint (no flash). */
+    /* Apply saved theme and script preference before first paint (no flash). */
     try {
       var t = localStorage.getItem('bayaz.theme');
       if (t === 'dark' || t === 'light') document.documentElement.dataset.theme = t;
-      if (localStorage.getItem('bayaz.roman') === 'hidden') document.documentElement.classList.add('roman-hidden');
+      if (localStorage.getItem('bayaz.urdu') === 'visible') document.documentElement.classList.add('show-urdu');
     } catch (e) {}
   </script>
   <script type="module" src="app.js"></script>
@@ -27,20 +27,23 @@
   <header class="masthead">
     <div class="masthead-inner">
       <a class="brand" href="#/today" aria-label="Bayāz — today’s page">
-        <span class="brand-ur" lang="ur" dir="rtl">بیاض</span>
+        <span class="brand-hi" lang="hi">बयाज़</span>
         <span class="brand-en">Bayāz</span>
       </a>
 
       <nav class="primary-nav" aria-label="Sections">
         <a href="#/today" data-nav="today">Today</a>
         <a href="#/library" data-nav="library">Library</a>
-        <a href="#/lughat" data-nav="lughat">Lughat</a>
+        <a href="#/lughat" data-nav="lughat">Glossary</a>
         <a href="#/channels" data-nav="channels">Channels</a>
         <a href="#/stats" data-nav="stats">Stats</a>
         <a href="#/capture" data-nav="capture">Capture</a>
       </nav>
 
       <div class="masthead-tools">
+        <button type="button" class="switch" id="urdu-toggle" aria-pressed="false" title="Show Urdu script alongside other scripts">
+          <span class="knob" aria-hidden="true"></span>Urdu script
+        </button>
         <button type="button" class="tool-btn" id="theme-toggle" aria-label="Switch to dark theme" title="Switch theme">
           <span class="theme-glyph" aria-hidden="true">☾</span>
         </button>
@@ -60,7 +63,7 @@
   </main>
 
   <footer class="colophon">
-    <span lang="ur" dir="rtl">بیاض</span> · a private notebook of verses · <span class="mono">/</span> search · <span class="mono">Esc</span> close
+    Bayāz · a private notebook of verses · <span class="mono">/</span> search · <span class="mono">Esc</span> close
   </footer>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>

@@ -14,6 +14,7 @@ TABLES = (
     "bookmark", "interaction_event", "daily_selection", "channel", "channel_video", "video_inspection",
 )
 OPTIONAL_FIELDS = {
+    "lexeme": {"headword_hi"},
     "channel": {"total_video_count", "last_synced_at"},
     "channel_video": {"inspected_at", "subtitle_languages", "segment_count"},
 }
@@ -74,6 +75,26 @@ def markdown_link(label: str, url: str | None) -> str:
     return f"[{label}](<{url}>)"
 
 
+def append_reading(output: list[str], reading: dict, scripts: tuple[str, ...]) -> None:
+    names = {"hi": "Devanagari", "roman": "Roman", "ur": "Urdu", "fa": "Persian"}
+    label = reading["kind"].capitalize()
+    if reading["source_label"]:
+        label += f" · {reading['source_label']}"
+    for script in scripts:
+        lines = [line["text"] for line in reading["lines"] if line["script"] == script]
+        if lines:
+            output.extend((f"**{names[script]} · {label}**", ""))
+            output.extend(f"> {part}  " for text in lines for part in text.splitlines())
+            output.append("")
+
+
+def append_note(output: list[str], note: dict) -> None:
+    labels = {"literal": "English meaning", "majazi": "Romantic love", "haqiqi": "Spiritual love"}
+    label = labels.get(note["kind"], note["kind"].capitalize())
+    author = f" · {note['author']}" if note["author"] else ""
+    output.extend((f"**{label}{author}**", "", note["body"], ""))
+
+
 def export_markdown(conn: Connection) -> str:
     output = ["# Bayāz (بیاض)", ""]
     with atomic(conn, write=False):
@@ -82,19 +103,19 @@ def export_markdown(conn: Connection) -> str:
             preferred = next((item for item in verse["readings"] if item["id"] == verse["preferred_reading_id"]), None)
             first_lines = {line["script"]: line["text"] for line in (preferred or {}).get("lines", [])
                            if line["line_no"] == 1}
-            first_line = next((first_lines[script] for script in ("roman", "hi", "ur") if script in first_lines), None)
+            first_line = next((first_lines[script] for script in ("hi", "roman", "ur", "fa") if script in first_lines), None)
             heading = first_line or (verse["work"] or {}).get("title") or "Verse"
             output.extend((f"## {heading}", ""))
             for reading in verse["readings"]:
-                label = reading["kind"].capitalize()
-                if reading["source_label"]:
-                    label += f" · {reading['source_label']}"
-                output.extend((f"**{label}**", ""))
-                for line in reading["lines"]:
-                    output.extend(f"> {part}" for part in line["text"].splitlines())
-                output.append("")
+                append_reading(output, reading, ("hi", "roman"))
+            for note in verse["interpretations"]:
+                if note["kind"] == "literal":
+                    append_note(output, note)
+            for reading in verse["readings"]:
+                append_reading(output, reading, ("ur", "fa"))
             for claim in verse["claims"]:
-                output.append(f"- {claim['person_name']} ({claim['status']})")
+                scope = "selected lines, " if claim["relation"] == "excerpt" else ""
+                output.append(f"- {claim['person_name']} ({scope}{claim['status']})")
                 if claim["rationale"]:
                     output.append(f"  {claim['rationale']}")
                 for evidence in claim["evidence"]:
@@ -103,9 +124,9 @@ def export_markdown(conn: Connection) -> str:
                     output.append(f"  - {link} ({evidence['stance']}{locator})")
             if verse["claims"]:
                 output.append("")
-            for interpretation in verse["interpretations"]:
-                author = f" · {interpretation['author']}" if interpretation["author"] else ""
-                output.extend((f"**{interpretation['kind'].capitalize()}{author}**", "", interpretation["body"], ""))
+            for note in verse["interpretations"]:
+                if note["kind"] != "literal":
+                    append_note(output, note)
             if verse["motifs"]:
                 output.extend((" ".join("#" + motif["slug"] for motif in verse["motifs"]), ""))
             for recording in verse["recordings"]:

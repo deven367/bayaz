@@ -36,7 +36,7 @@ Never hardcode a single `poet_id` on a verse. Model attribution with `source`, `
 ## 2. Lughat (Lexicon) & Metaphor Graph
 
 Separate five distinct layers so poetry is never reduced to rigid allegories:
-1. **Lexeme** (`ā.īna` / آئینہ)
+1. **Lexeme** (आईना / `ā.īna` / آئینہ)
 2. **Sense** (mirror, reflecting surface — keeping homographs like *dair* "temple" vs. *der* "delay" distinct)
 3. **Word Occurrence** (specific span inside a reading)
 4. **Motif** (reflection, self-knowledge, dissolution of identity)
@@ -92,7 +92,7 @@ Generated once per local day from five `[0, 1]` signals:
 
 ### Three Rituals + Two Discovery Walks
 1. ***Subah* (Morning):** Stable daily verse in your terminal greeting / desktop widget (`bayaz today` / Waybar) with one command to play.
-2. ***Shaam* (Evening):** Calm mobile card with Urdu script, discreet Roman toggle, play button, and one prompt: *"What did you hear in it this time?"* (hiding your past note until after you reflect).
+2. ***Shaam* (Evening):** The mobile card shows Devanagari, Roman transliteration and English meaning when available. A saved switch reveals Urdu script. The listening prompt asks *"What did you hear in it this time?"* (hiding your past note until after you reflect).
 3. ***Mehfil* (Listening Sequence):** Auto-curated 5–10 min sequence of bookmarked climaxes (favorite → related poet → contrast → **"One sher, four voices"** → neglected gem). Seamless crossfades for local recordings; compliant IFrame player for YouTube.
 4. **Motif Walk & *Mushaira*:** Walk typed motif edges (*dair-o-haram* → *rind/wā'iz* → *mai* → *sāqī*) with visible transition reasons, or chain distinct works sharing a *radif* (and optionally *qafiya*/*behr*).
 
@@ -118,8 +118,22 @@ Generated once per local day from five `[0, 1]` signals:
   - Core schema (`001_library.sql`, `002_recordings.sql`, `003_search_history.sql`), 3-layer Roman Urdu phonetic search (`normalize.py`, `phonetic.py`, `rank.py`), claim-based attribution, simple recency+Dil resurfacer, JSONL/Markdown export, and tests.
   - *Exit gate:* All 6 Roman Urdu spelling pairs match; one *sher* links to multiple recordings; disputed attribution survives export/reimport; today's card stays stable while tomorrow's rotates.
 - **Phase 2 — Audio & Constellations:**
+  - **High priority · Planned** — [Performance timeline for multi-poet recordings](#performance-timeline-for-multi-poet-recordings)
   - `occurrences.py` (*girah* & timeline), `lexicon.py` (concordance), `motifs.py` (typed walks), `audio/clips.py` & `audio/mehfil.py`, YouTube + local media adapters, `/mehfil` and `/lughat` views.
   - *Exit gate:* Annotate a full multi-poet qawwali, compare one *sher* across 3+ voices, run a 5-minute *Mehfil* and 5-verse motif walk.
 - **Phase 3 — Capture & Living Rituals:**
   - Async enrichment worker (`proposals.py`, `review.py`), PWA share-target + IndexedDB outbox sync (`sync.py`, `outbox.ts`), full 5-signal resurfacing engine (`rituals.py`), terminal/Waybar *Subah* integration.
   - *Exit gate:* < 15s median capture, exactly-once offline sync, zero unapproved LLM attributions entering canon, full backup-to-clean-restore test.
+
+### Performance timeline for multi-poet recordings
+
+**High priority · Phase 2 · Planned for future work**
+
+Today, YouTube Add saves a selection as one entry. Find the poet can identify credits for individual lines, but those lines remain part of the same entry. The goal is to import a performance once and find each verse independently by poet, text or recording.
+
+1. Detect composition and verse boundaries from the original timed cues **before deduplication**. Keep the order of shers, dohas, stanzas, inserted verses (*girah*) and returns to earlier material.
+2. Match sources and suggest authors for each verse independently. Keep the performer separate and leave uncertain or conflicting credits open for review.
+3. Show an editable timeline with playback links. Allow splitting, merging and correcting boundaries, roles and credits before saving.
+4. Save the reviewed timeline in one transaction. Link each distinct verse to the shared recording and preserve every occurrence and timestamp. Reimporting the same timeline must leave verse and occurrence counts unchanged.
+
+**Acceptance example.** Import the Kabir Project’s *Maula Maula & Bhala Hua* recording. Verify that the passages attributed to Baba Zaheen Shah and Kabir are independently searchable, that each opens at its own timestamp in the same video, and that repeated verses retain all playback links after export and reimport.

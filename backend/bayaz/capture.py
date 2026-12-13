@@ -3,11 +3,13 @@ from sqlite3 import Connection
 from typing import Annotated, Literal
 from urllib.parse import parse_qs, urlsplit
 
-from pydantic import AfterValidator, BaseModel, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, Field, field_validator, model_validator
 
+from . import youtube
 from .db import atomic
 from .domain import repository as repo
 from .search.index import annotate_reading, index_reading
+from .search.normalize import normalize
 
 ReadingKind = Literal["published", "performed", "remembered", "editorial"]
 AttributionStatus = Literal["suggested", "supported", "accepted", "disputed", "rejected", "traditional"]
@@ -95,17 +97,67 @@ class CaptureInput(ReadingLines):
     personal_note: str | None = None
     motifs: list[Text] | None = None
     recording_performer: str | None = None
+    recording_title: str | None = None
     recording_url: WebURL | None = None
     timestamp: str | int | None = None
     occurrence_role: OccurrenceRole = "base"
 
     @model_validator(mode="after")
     def validate_recording(self):
+        if youtube.extract_video_id(self.recording_url) and not (self.recording_performer or "").strip():
+            self.recording_performer = repo.UNKNOWN_PERFORMER
         if bool(self.recording_performer and self.recording_performer.strip()) != bool(self.recording_url):
             raise ValueError("A recording requires both a performer and a URL")
         if self.timestamp is not None and self.recording_url is None:
             raise ValueError("A timestamp requires a recording URL")
         return self
+
+
+class YouTubeAdd(ReadingLines):
+    url: WebURL
+    title: Text
+    performer: str | None = None
+    poet: str | None = None
+    literal: str | None = None
+    starts_ms: list[Annotated[int, Field(ge=0, le=2**63 - 1)]] = Field(min_length=1)
+
+
+def add_youtube(conn: Connection, selection: YouTubeAdd) -> dict:
+    """Reuse a reading only within this upload. A retry must not duplicate its occurrences."""
+    url = youtube.video_location(selection.url)
+    performer = (selection.performer or "").strip() or repo.UNKNOWN_PERFORMER
+    scripts = {"hi": selection.hindi_lines, "ur": selection.urdu_lines, "roman": selection.roman_lines}
+    wanted = sorted((script, n, normalize(text)) for script, lines in scripts.items()
+                    for n, text in enumerate(lines or [], 1))
+    with atomic(conn):
+        recording_id = repo.recording_for_url(conn, url, performer)
+        verse_id = reading_id = None
+        for row in conn.execute("""
+            SELECT DISTINCT verse_id, reading_id FROM occurrence
+            WHERE recording_id = ? AND reading_id IS NOT NULL
+        """, (recording_id,)):
+            lines = repo.get_reading(conn, row["reading_id"])["lines"]
+            if sorted((line["script"], line["line_no"], normalize(line["text"])) for line in lines) == wanted:
+                verse_id, reading_id = row["verse_id"], row["reading_id"]
+                break
+        created = verse_id is None
+        if created:
+            verse = insert_capture(conn, CaptureInput(
+                hindi_lines=selection.hindi_lines, urdu_lines=selection.urdu_lines, roman_lines=selection.roman_lines,
+                reading_kind="performed", source_title=selection.title, source_url=url,
+                poet_name=selection.poet, literal=selection.literal,
+            ), repo.new_id())
+            verse_id, reading_id = verse["id"], verse["preferred_reading_id"]
+        existing = {row[0] for row in conn.execute(
+            "SELECT start_ms FROM occurrence WHERE recording_id = ? AND reading_id = ?", (recording_id, reading_id),
+        )}
+        for start in sorted(set(selection.starts_ms) - existing):
+            repo.add_occurrence(
+                conn, verse_id, performer, selection.title, url, "youtube", youtube.extract_video_id(url),
+                start, "repetition" if existing else "base", None, reading_id,
+            )
+            existing.add(start)
+        return {"id": verse_id, "created": created}
 
 
 def parse_timestamp(value: str | int | None) -> int | None:
@@ -129,7 +181,10 @@ def parse_timestamp(value: str | int | None) -> int | None:
         value = timestamp
         seconds_only = True
 
-    if re.fullmatch(r"[0-9]+(?::[0-9]{1,2}){1,2}", value):
+    milliseconds = 0
+    if re.fullmatch(r"[0-9]+(?::[0-9]{1,2}){1,2}(?:\.[0-9]{1,3})?", value):
+        value, _, fraction = value.partition(".")
+        milliseconds = int(fraction.ljust(3, "0"))
         parts = [int(part) for part in value.split(":")]
         if any(part >= 60 for part in parts[1:]):
             raise ValueError("Timestamp minutes and seconds after a colon must be below 60")
@@ -143,9 +198,9 @@ def parse_timestamp(value: str | int | None) -> int | None:
         seconds = hours * 3600 + minutes * 60 + remainder
     else:
         raise ValueError("Enter a timestamp such as 14:20, 14m20s, or t=860")
-    if seconds * 1000 > (2**63 - 1):
+    if seconds * 1000 + milliseconds > (2**63 - 1):
         raise ValueError("Timestamp is too large")
-    return seconds * 1000
+    return seconds * 1000 + milliseconds
 
 
 def recording_location(url: str) -> tuple[str, str, str | None]:
@@ -156,7 +211,7 @@ def recording_location(url: str) -> tuple[str, str, str | None]:
     video = None
     if host == "youtu.be":
         video = parts[0]
-    elif host in {"youtube.com", "youtube-nocookie.com"}:
+    elif host in {"youtube.com", "youtube-nocookie.com", "music.youtube.com"}:
         if parts[0] == "watch":
             video = parse_qs(parsed.query).get("v", [None])[0]
         elif len(parts) > 1 and parts[0] in {"embed", "shorts", "live", "v"}:
@@ -241,7 +296,7 @@ def insert_capture(
         repo.attach_motif(conn, verse_id, slug, label)
     if payload.recording_url:
         add_recording(conn, verse_id, RecordingInput(
-            performer=payload.recording_performer or "", url=payload.recording_url,
+            performer=payload.recording_performer or "", title=payload.recording_title, url=payload.recording_url,
             role=payload.occurrence_role, timestamp=payload.timestamp,
         ))
     return repo.get_verse(conn, verse_id)

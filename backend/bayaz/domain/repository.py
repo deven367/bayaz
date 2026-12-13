@@ -7,6 +7,8 @@ from uuid import uuid4
 from .. import youtube
 from ..db import atomic
 
+UNKNOWN_PERFORMER = "Unknown performer"
+
 
 class NotFound(LookupError):
     pass
@@ -18,6 +20,7 @@ class VerseSummary(TypedDict):
     roman_lines: list[str]
     urdu_lines: list[str]
     hindi_lines: list[str]
+    literal: str | None
     poet_name: str | None
     attribution_status: str | None
     work_title: str | None
@@ -318,11 +321,12 @@ def get_reading(conn: Connection, reading_id: str) -> dict:
 def add_claim(
     conn: Connection, verse_id: str, person_name: str, status: str, rationale: str | None,
     source_id: str | None, stance: str = "supporting", locator: str | None = None,
+    *, relation: str = "authorship",
 ) -> dict:
     claim_id = new_id()
     conn.execute(
-        "INSERT INTO claim (id, verse_id, person_id, status, rationale) VALUES (?, ?, ?, ?, ?)",
-        (claim_id, verse_id, ensure_person(conn, person_name), status, rationale),
+        "INSERT INTO claim (id, verse_id, person_id, status, rationale, relation) VALUES (?, ?, ?, ?, ?, ?)",
+        (claim_id, verse_id, ensure_person(conn, person_name), status, rationale, relation),
     )
     if source_id:
         conn.execute(
@@ -422,16 +426,28 @@ def verse_recordings(conn: Connection, where: str, identifier: str) -> list[dict
     return recordings
 
 
+def recording_for_url(conn: Connection, url: str, performer: str | None = None) -> str | None:
+    row = conn.execute("""
+        SELECT recording.id, performance.id AS performance_id, person.name
+        FROM recording JOIN performance ON performance.id = performance_id
+        JOIN person ON person.id = performer_id WHERE recording.url = ?
+    """, (url,)).fetchone()
+    if not row:
+        return None
+    if row["name"] == UNKNOWN_PERFORMER and performer and performer != UNKNOWN_PERFORMER:
+        conn.execute("UPDATE performance SET performer_id = ? WHERE id = ?",
+                     (ensure_person(conn, performer), row["performance_id"]))
+    return row["id"]
+
+
 def add_occurrence(
     conn: Connection, verse_id: str, performer: str, title: str | None, url: str, provider: str,
     external_id: str | None, start_ms: int | None, role: str, note: str | None,
     reading_id: str | None = None,
 ) -> dict:
     verse = require_verse(conn, verse_id)
-    row = conn.execute("SELECT id FROM recording WHERE url = ?", (url,)).fetchone()
-    if row:
-        recording_id = row["id"]
-    else:
+    recording_id = recording_for_url(conn, url, performer)
+    if not recording_id:
         performer_id = ensure_person(conn, performer)
         performance_id, recording_id = new_id(), new_id()
         title = title or verse_work(conn, verse_id).get("title") or performer
@@ -467,6 +483,8 @@ def verse_work(conn: Connection, verse_id: str) -> dict:
 
 
 FIRST_LINES = """
+    LEFT JOIN reading_line hindi ON hindi.reading_id = verse.preferred_reading_id
+        AND hindi.line_no = 1 AND hindi.script = 'hi'
     LEFT JOIN reading_line roman ON roman.reading_id = verse.preferred_reading_id
         AND roman.line_no = 1 AND roman.script = 'roman'
     LEFT JOIN reading_line urdu ON urdu.reading_id = verse.preferred_reading_id
@@ -480,7 +498,8 @@ def get_verse(conn: Connection, verse_id: str) -> VerseDetail:
     position, role = work.pop("position", None), work.pop("role", None)
     siblings = rows(
         conn,
-        """SELECT verse.id, position, role, roman.text AS roman_first_line
+        """SELECT verse.id, position, role, hindi.text AS hindi_first_line,
+                  roman.text AS roman_first_line, urdu.text AS urdu_first_line
            FROM work_verse JOIN verse ON verse.id = verse_id""" + FIRST_LINES +
         " WHERE work_id = ? AND verse.id != ? ORDER BY position",
         (work["id"], verse_id),
@@ -510,7 +529,7 @@ def get_verse(conn: Connection, verse_id: str) -> VerseDetail:
         """, (verse_id,)),
         "motifs": verse_motifs(conn, verse_id),
         "lexemes": rows(conn, """
-            SELECT DISTINCT lexeme.id, headword_roman, headword_ur, origin, gloss, resonance
+            SELECT DISTINCT lexeme.*
             FROM lexeme JOIN verse_lexeme ON lexeme.id = lexeme_id
             WHERE verse_id = ? ORDER BY headword_roman
         """, (verse_id,)),
@@ -528,11 +547,12 @@ def get_summary(conn: Connection, verse_id: str) -> VerseSummary:
     lines = rows(conn, """
         SELECT script, text FROM reading_line WHERE reading_id = ? ORDER BY line_no
     """, (verse["preferred_reading_id"],))
-    reading_count, recording_count = conn.execute(
-        """SELECT (SELECT count(*) FROM reading WHERE verse_id = ?),
-                  (SELECT count(DISTINCT recording_id) FROM occurrence WHERE verse_id = ?)""",
-        (verse_id, verse_id),
-    ).fetchone()
+    extras = conn.execute("""
+        SELECT (SELECT count(*) FROM reading WHERE verse_id = :id) AS reading_count,
+               (SELECT count(DISTINCT recording_id) FROM occurrence WHERE verse_id = :id) AS recording_count,
+               (SELECT body FROM interpretation WHERE verse_id = :id AND kind = 'literal'
+                ORDER BY created_at, rowid LIMIT 1) AS literal
+    """, {"id": verse_id}).fetchone()
     return {
         "id": verse_id,
         "kind": verse["kind"],
@@ -546,8 +566,9 @@ def get_summary(conn: Connection, verse_id: str) -> VerseSummary:
         "radif": work.get("radif"),
         "motifs": [{"slug": item["slug"], "label": item["label"]} for item in verse_motifs(conn, verse_id)],
         "dil_count": activity(conn, verse_id)["dil_count"],
-        "has_variants": reading_count > 1,
-        "recording_count": recording_count,
+        "has_variants": extras["reading_count"] > 1,
+        "recording_count": extras["recording_count"],
+        "literal": extras["literal"],
     }
 
 
@@ -591,7 +612,8 @@ def list_lexemes(conn: Connection) -> list[dict]:
     for entry in entries:
         entry["verses"] = rows(
             conn,
-            """SELECT DISTINCT verse.id, roman.text AS roman_first_line, urdu.text AS urdu_first_line,
+            """SELECT DISTINCT verse.id, hindi.text AS hindi_first_line,
+                              roman.text AS roman_first_line, urdu.text AS urdu_first_line,
                               poet.person_name AS poet_name
                FROM verse JOIN verse_lexeme ON verse.id = verse_lexeme.verse_id
                LEFT JOIN authorship poet ON poet.verse_id = verse.id AND poet.priority = 1""" +
@@ -683,7 +705,8 @@ def dashboard_stats(conn: Connection) -> dict:
             UNION ALL
             SELECT video_id, inspected_at, segment_count FROM video_inspection
         )
-        SELECT (SELECT count(DISTINCT performer_id) FROM performance) AS performers,
+        SELECT (SELECT count(DISTINCT performer_id) FROM performance
+                JOIN person ON person.id = performer_id WHERE person.name != ?) AS performers,
                (SELECT count(*) FROM occurrence) AS occurrences,
                (SELECT count(*) FROM interpretation WHERE kind = 'personal') AS reflections,
                (SELECT count(*) FROM interaction_event WHERE kind = 'dil') AS total_dil,
@@ -691,7 +714,7 @@ def dashboard_stats(conn: Connection) -> dict:
                count(DISTINCT video_id) FILTER (WHERE inspected_at IS NOT NULL) AS inspected_videos,
                count(DISTINCT video_id) FILTER (WHERE segment_count > 0) AS transcribed_videos
         FROM inspections
-    """).fetchone())
+    """, (UNKNOWN_PERFORMER,)).fetchone())
     overview.update(
         unvisited_verses=overview["verses"] - overview["visited_verses"],
         channels=len(channels),
@@ -738,13 +761,11 @@ def dashboard_stats(conn: Connection) -> dict:
                    count(*) FILTER (WHERE kind IN ('visit', 'listen', 'annotate')) AS visits
             FROM interaction_event GROUP BY verse_id HAVING dil_count > 0
         )
-        SELECT verse.id, coalesce(roman.text, hindi.text, urdu.text, '') AS first_line,
+        SELECT verse.id, coalesce(hindi.text, roman.text, urdu.text, '') AS first_line,
                authorship.person_name AS poet_name, activity.dil_count, activity.visits
         FROM activity JOIN verse ON verse.id = activity.verse_id
         LEFT JOIN authorship ON authorship.verse_id = verse.id AND priority = 1
     """ + FIRST_LINES + """
-        LEFT JOIN reading_line hindi ON hindi.reading_id = verse.preferred_reading_id
-            AND hindi.line_no = 1 AND hindi.script = 'hi'
         ORDER BY dil_count DESC, visits DESC, verse.created_at, verse.id LIMIT 10
     """)
     return {

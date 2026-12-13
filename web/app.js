@@ -16,9 +16,6 @@ const API_BASE = (() => {
 const $main = () => document.getElementById('main');
 
 const store = {
-  get(key, fallback = null) {
-    try { const v = localStorage.getItem(key); return v === null ? fallback : v; } catch { return fallback; }
-  },
   set(key, value) { try { localStorage.setItem(key, value); } catch { /* ignore */ } },
 };
 
@@ -96,7 +93,7 @@ function parseTimestamp(input) {
   if (typeof input === 'number') return Number.isFinite(input) ? Math.max(0, Math.round(input)) : null;
   const s = String(input).trim().toLowerCase();
   if (/^\d+$/.test(s)) return Number(s);
-  if (/^\d+(:\d{1,2}){1,2}$/.test(s)) return s.split(':').map(Number).reduce((acc, n) => acc * 60 + n, 0);
+  if (/^\d+(:[0-5]?\d){1,2}(\.\d{1,3})?$/.test(s)) return s.split(':').map(Number).reduce((acc, n) => acc * 60 + n, 0);
   const m = s.match(/^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$/);
   if (m && (m[1] || m[2] || m[3])) return (Number(m[1] || 0) * 3600) + (Number(m[2] || 0) * 60) + Number(m[3] || 0);
   return null;
@@ -129,7 +126,7 @@ function timestampedUrl(r) {
   const u = new URL(base);
   const host = u.hostname.replace(/^www\.|^m\./, '');
   if (host === 'youtube.com' || host === 'youtu.be' || host === 'music.youtube.com') {
-    u.searchParams.set('t', `${Math.round(secs)}s`);
+    u.searchParams.set('t', `${Math.floor(secs)}s`);
   } else if (!u.hash) {
     u.hash = `t=${Math.round(secs)}`;
   }
@@ -191,11 +188,11 @@ async function loadPoets(force = false) {
    Domain helpers (defensive: tolerate slightly different field shapes)
    ======================================================================== */
 
-const STATUS_RANK = { accepted: 0, supported: 1, suggested: 2, disputed: 3 };
+const STATUS_RANK = { accepted: 0, supported: 1, traditional: 2, suggested: 3, disputed: 4 };
 
 function primaryClaim(v) {
   const claims = Array.isArray(v?.claims) ? v.claims : [];
-  return [...claims].sort((a, b) => (STATUS_RANK[a.status] ?? 9) - (STATUS_RANK[b.status] ?? 9))[0] || null;
+  return claims.filter((c) => c.relation !== 'excerpt' && c.status !== 'rejected').sort((a, b) => (STATUS_RANK[a.status] ?? 9) - (STATUS_RANK[b.status] ?? 9))[0] || null;
 }
 
 function poetOf(v) {
@@ -219,7 +216,11 @@ function readingLabel(r, all = []) {
   return sameKind && r.source_label ? `${base} · ${r.source_label}` : base;
 }
 
-const ROLE_LABEL = { matla: 'Matla', maqta: 'Maqta', 'husn-e-matla': 'Husn-e-Matla', husn_e_matla: 'Husn-e-Matla', sher: 'Sher', fard: 'Fard' };
+const ROLE_LABEL = {
+  matla: 'Opening couplet', maqta: 'Closing couplet', 'husn-e-matla': 'Second opening couplet',
+  husn_e_matla: 'Second opening couplet', sher: 'Couplet', fard: 'Standalone couplet',
+  body: 'Verse', girah: 'Inserted verse', stage_addition: 'Stage addition',
+};
 const roleLabel = (role) => (role ? ROLE_LABEL[role] || titleCase(role) : '');
 
 function normKind(k) {
@@ -232,7 +233,16 @@ function normKind(k) {
 }
 
 function motifSlug(m) { return typeof m === 'string' ? m.replace(/^#/, '') : m?.slug || ''; }
-function motifLabel(m) { return typeof m === 'string' ? m.replace(/^#/, '') : m?.label || m?.slug || ''; }
+const MOTIF_MEANINGS = new Map([
+  ['dair-o-haram', 'Temple and sanctuary'], ['fana', 'Dissolution of the self'],
+  ['aaina', 'Mirror'], ['rind-waiz', 'Drinker and preacher'], ['safar', 'Journey'],
+  ['dard', 'Pain'], ['sangat', 'Companionship'], ['chadar', 'Cloth'],
+]);
+function motifLabel(m) {
+  const slug = motifSlug(m);
+  const meaning = MOTIF_MEANINGS.get(slug);
+  return meaning ? `${meaning} · ${slug}` : m?.label || slug;
+}
 
 /** Lines of one script from a reading: `<script>_lines` arrays, else the server's `lines: [{ script, text }]`. */
 const SCRIPT_KEYS = { roman: 'roman_lines', ur: 'urdu_lines', hi: 'hindi_lines' };
@@ -347,51 +357,36 @@ function statusBadge(status) {
   return el('span', { class: `badge ${status}`, title: `Attribution ${status}`, text: status });
 }
 
-function romanSwitch(label = 'Roman Urdu') {
-  const hidden = () => document.documentElement.classList.contains('roman-hidden');
-  const btn = el('button', {
-    type: 'button', class: 'switch', 'aria-pressed': String(!hidden()),
-    title: `Show or hide ${label}`,
-    onclick: () => {
-      const nowHidden = !hidden();
-      document.documentElement.classList.toggle('roman-hidden', nowHidden);
-      store.set('bayaz.roman', nowHidden ? 'hidden' : 'visible');
-      document.querySelectorAll('.switch[data-roman]').forEach((b) => b.setAttribute('aria-pressed', String(!nowHidden)));
-    },
-  }, el('span', { class: 'knob', 'aria-hidden': 'true' }), label);
-  btn.dataset.roman = '1';
-  return btn;
+/** Always show Urdu when it is the only available script. */
+function scriptLines({ hindi, roman, urdu }) {
+  return [
+    hindi ? el('span', { class: 'hindi', lang: 'hi', text: hindi }) : null,
+    roman ? el('span', { class: 'roman', text: roman }) : null,
+    urdu ? el('span', { class: `urdu${hindi || roman ? ' optional-urdu' : ''}`, lang: 'ur', dir: 'rtl', text: urdu }) : null,
+  ];
 }
 
-/**
- * Couplet for a reading; when `against` is a reading, differing words are marked.
- * Urdu (Nastaliq) leads when present; Devanagari leads when it is the only native script;
- * with both, Devanagari sits quietly beneath the Urdu. Roman is toggleable under either.
- */
-function couplet(reading, { against = null, compact = false } = {}) {
+function headword(lx) {
+  return scriptLines({ hindi: lx.headword_hi, roman: lx.headword_roman || lx.surface || lx.surface_form, urdu: lx.headword_ur });
+}
+
+function couplet(reading, { against = null } = {}) {
   if (!reading) return el('p', { class: 'couplet-empty', text: 'No reading recorded for this verse yet.' });
-  const urdu = linesOf(reading, 'ur');
-  const hindi = linesOf(reading, 'hi');
-  const roman = linesOf(reading, 'roman');
-  // Only compare a script both readings carry — a missing script is not a "difference".
-  const other = (script) => {
-    const lines = against ? linesOf(against, script) : [];
-    return lines.length ? lines : null;
+  const block = (script, name, lang, optional = false) => {
+    const lines = linesOf(reading, script);
+    if (!lines.length) return null;
+    const other = against ? linesOf(against, script) : [];
+    return el('div', {
+      class: `${name}-block ${name}${optional ? ' optional-urdu' : ''}`, lang, dir: script === 'ur' ? 'rtl' : 'ltr',
+    }, lines.map((line, i) => el('span', { class: 'misra' },
+      lineNodes(line, other.length ? (other[i] ?? '') : undefined))));
   };
-  const urduOther = other('ur'), hindiOther = other('hi'), romanOther = other('roman');
-  const vs = (others, i) => (others ? (others[i] ?? '') : undefined);
-  const native = urdu.length || hindi.length;
-  return el('div', { class: `couplet${compact ? ' compact' : ''}` },
-    urdu.length ? el('div', { class: 'urdu-block urdu', lang: 'ur', dir: 'rtl' },
-      urdu.map((line, i) => el('span', { class: 'misra' }, lineNodes(line, vs(urduOther, i))))) : null,
-    hindi.length ? el('div', { class: `hindi-block hindi${urdu.length ? '' : ' primary'}`, lang: 'hi', dir: 'ltr' },
-      hindi.map((line, i) => el('span', { class: 'misra' }, lineNodes(line, vs(hindiOther, i))))) : null,
-    roman.length ? el('div', { class: `roman-block${native ? ' roman-toggleable' : ''}`, lang: urdu.length ? 'ur-Latn' : 'hi-Latn' },
-      roman.map((line, i) => el('p', { class: 'roman' }, lineNodes(line, vs(romanOther, i))))) : null,
-  );
+  const hindi = block('hi', 'hindi', 'hi');
+  const roman = block('roman', 'roman', linesOf(reading, 'ur').length ? 'ur-Latn' : 'hi-Latn');
+  return el('div', { class: 'couplet' },
+    hindi, roman, block('ur', 'urdu', 'ur', Boolean(hindi || roman)));
 }
 
-/** Couplet with "As sung / As published" switcher (when >1 reading) + Roman toggle. */
 function readingViewer(verse) {
   const readings = Array.isArray(verse.readings) ? verse.readings : [];
   const preferred = preferredReading(verse);
@@ -423,9 +418,6 @@ function readingViewer(verse) {
       }, readingLabel(r, readings))));
     bar.append(seg);
   }
-  const hasUrdu = readings.some((r) => linesOf(r, 'ur').length);
-  const hasHindi = readings.some((r) => linesOf(r, 'hi').length);
-  if (hasUrdu || hasHindi) bar.append(romanSwitch(hasUrdu ? 'Roman Urdu' : 'Roman'));
   render();
   return el('div', {}, holder, bar.childElementCount ? bar : null, readings.length > 1 ? note : null);
 }
@@ -433,7 +425,7 @@ function readingViewer(verse) {
 /** Lughat pills that reveal gloss inline. */
 function lughatPills(lexemes) {
   const items = Array.isArray(lexemes) ? lexemes : [];
-  if (!items.length) return el('p', { class: 'empty-line', text: 'No words from this sher are in your lughat yet.' });
+  if (!items.length) return el('p', { class: 'empty-line', text: 'No glossary entries for this verse yet.' });
   const glossSlot = el('div');
   let openId = null;
   const pills = el('div', { class: 'pills' });
@@ -448,9 +440,7 @@ function lughatPills(lexemes) {
         if (opening) { btn.setAttribute('aria-expanded', 'true'); glossSlot.replaceChildren(glossCard(lx)); }
         else glossSlot.replaceChildren();
       },
-    },
-    lx.headword_ur ? el('span', { class: 'pill-ur', lang: 'ur', dir: 'rtl', text: lx.headword_ur }) : null,
-    el('span', { text: lx.headword_roman || lx.surface || lx.surface_form || '—' }));
+    }, headword(lx));
     pills.append(btn);
   });
   const wrap = el('div', { class: 'lughat-pills' }, pills, glossSlot);
@@ -463,14 +453,12 @@ function glossCard(lx) {
   const rows = [
     ['Origin', lx.origin],
     ['Root', lx.root],
-    ['Gloss', lx.gloss],
-    ['Resonance', lx.resonance],
+    ['Meaning', lx.gloss],
+    ['In poetry', lx.resonance],
     ['As it appears', lx.surface || lx.surface_form],
   ].filter(([, v]) => v);
   return el('div', { class: 'gloss', role: 'region', 'aria-label': `Gloss for ${lx.headword_roman || ''}` },
-    el('div', { class: 'gloss-head' },
-      lx.headword_ur ? el('span', { class: 'urdu', lang: 'ur', dir: 'rtl', text: lx.headword_ur }) : null,
-      lx.headword_roman ? el('span', { class: 'roman', text: lx.headword_roman }) : null),
+    el('div', { class: 'gloss-head' }, headword(lx)),
     rows.length ? el('dl', {}, rows.map(([k, v]) => [el('dt', { text: k }), el('dd', { text: v })])) : el('p', { class: 'empty-line', text: 'No gloss written yet.' }));
 }
 
@@ -485,8 +473,8 @@ function listenList(recordings) {
       el('span', { class: 'play', 'aria-hidden': 'true', text: '▸' }),
       el('span', { class: 'performer', text: r.performer || r.performer_name || 'Unknown performer' }),
       el('span', { class: 'rec-title', text: r.title || '' }),
-      role && role !== 'base' ? el('span', { class: `badge role-${role}`, text: role.replace(/_/g, ' ') }) : null,
-      secs !== null && secs !== undefined ? el('span', { class: 'ts', text: fmtSeconds(secs) }) : null,
+      role && role !== 'base' ? el('span', { class: `badge role-${role}`, text: roleLabel(role) }) : null,
+      secs !== null && secs !== undefined ? el('span', { class: 'ts', text: r.timestamp_label || fmtSeconds(secs) }) : null,
       r.note ? el('span', { class: 'note', text: r.note }) : null,
     ];
     return el('li', { class: 'listen-item' }, href
@@ -612,12 +600,12 @@ async function renderToday(main, { isCurrent }, preloaded = null) {
   if (!verse) {
     wrap.append(el('div', { class: 'page' },
       el('p', { class: 'quiet-state', text: 'Your Bayāz is still empty — the first page is waiting.' }),
-      el('p', { style: 'text-align:center' }, el('a', { class: 'btn primary', href: '#/capture', text: 'Capture your first sher' }))));
+      el('p', { style: 'text-align:center' }, el('a', { class: 'btn primary', href: '#/capture', text: 'Capture your first verse' }))));
     main.replaceChildren(wrap);
     return;
   }
 
-  const page = el('article', { class: 'page', 'aria-label': 'Today’s sher' });
+  const page = el('article', { class: 'page', 'aria-label': 'Today’s verse' });
 
   // Metadata line
   const poet = poetOf(verse);
@@ -662,23 +650,28 @@ function interpretationsByKind(verse) {
   return groups;
 }
 
+function literalMeaning(groups) {
+  return el('div', { class: 'literal-meaning', lang: 'en' },
+    el('p', { class: 'meaning-label', text: 'English meaning' }),
+    groups.literal.length ? groups.literal.map((it) => [
+      el('p', { class: 'prose', text: it.body }),
+      it.author ? el('p', { class: 'byline', text: `— ${it.author}` }) : null,
+    ]) : el('p', { class: 'empty-line', text: 'No translation saved yet.' }));
+}
+
 function understandSection(verse) {
   const groups = interpretationsByKind(verse);
   const tabs = [
-    { key: 'literal', label: 'Literal' },
-    { key: 'haqiqi', label: 'Ishq-e-Haqiqi · Sufi' },
-    { key: 'majazi', label: 'Ishq-e-Majazi · Romantic' },
-    { key: 'words', label: 'Words in this sher' },
+    { key: 'words', label: 'Word meanings' },
+    { key: 'haqiqi', label: 'Spiritual love' },
+    { key: 'majazi', label: 'Romantic love' },
   ];
   const available = tabs.filter((t) => (t.key === 'words' ? (verse.lexemes || []).length : groups[t.key].length));
-  const section = el('section', { class: 'section', 'aria-label': 'Understand' },
-    el('h2', { class: 'section-title', text: 'Understand' }));
-
-  if (!available.length) {
-    section.append(el('p', { class: 'empty-line' }, 'No meanings written for this sher yet. ',
-      el('a', { href: `#/verse/${encodeURIComponent(verse.id)}`, text: 'Add one on the verse page.' })));
-    return section;
+  const section = el('section', { class: 'section', 'aria-label': 'Understand' }, literalMeaning(groups));
+  if (!groups.literal.length) {
+    section.append(el('a', { href: `#/verse/${encodeURIComponent(verse.id)}`, text: 'Add a translation on the verse page.' }));
   }
+  if (!available.length) return section;
 
   const panel = el('div', { class: 'tab-panel', role: 'tabpanel' });
   const tablist = el('div', { class: 'tabs', role: 'tablist' });
@@ -713,7 +706,7 @@ function understandSection(verse) {
 
 function dilButton(verse) {
   let count = Number(verse.dil_count) || 0;
-  const label = el('span', { text: count ? `Dil · ${count}` : 'Dil' });
+  const label = el('span', { text: count ? `Love · ${count}` : 'Love' });
   const btn = el('button', {
     type: 'button', class: 'btn dil', 'aria-pressed': String(count > 0),
     title: 'This one touched the heart',
@@ -722,7 +715,7 @@ function dilButton(verse) {
       try {
         const res = await api(`/verses/${encodeURIComponent(verse.id)}/dil`, { method: 'POST' });
         count = Number(res?.dil_count ?? count + 1);
-        label.textContent = `Dil · ${count}`;
+        label.textContent = `Love · ${count}`;
         btn.setAttribute('aria-pressed', 'true');
         toast('Kept close to the heart.');
       } catch (err) { toast(err.message, { error: true }); }
@@ -801,7 +794,7 @@ async function renderLibrary(main, { params, isCurrent }) {
 
   const input = el('input', {
     type: 'search', id: 'library-search', value: state.q, autocomplete: 'off', spellcheck: 'false',
-    placeholder: 'Search Roman, اردو, or हिन्दी — e.g. "der haram", "चदरिया", "دیر و حرم"',
+    placeholder: 'Search Devanagari, Roman or Urdu — e.g. दीवाने, der haram',
     'aria-label': 'Search your Bayāz',
   });
   const motifRow = el('div', { class: 'filter-row', role: 'group', 'aria-label': 'Motifs' }, el('span', { class: 'label', text: 'Motifs' }));
@@ -811,7 +804,7 @@ async function renderLibrary(main, { params, isCurrent }) {
   main.replaceChildren(
     el('header', { class: 'view-head' },
       el('h1', { class: 'view-title', text: 'Library' }),
-      el('p', { class: 'view-sub', text: 'Every sher and doha you have kept — search by sound or script, or wander by motif.' })),
+      el('p', { class: 'view-sub', text: 'Search your verses by sound or script, or browse by theme.' })),
     el('div', { class: 'search-wrap' }, input, el('span', { class: 'kbd', 'aria-hidden': 'true', text: '/' })),
     el('div', { class: 'filters' }, motifRow, el('div', { class: 'filter-row' }, el('span', { class: 'label', text: 'Poet' }), poetSelect)),
     results);
@@ -846,7 +839,7 @@ async function renderLibrary(main, { params, isCurrent }) {
         const res = await api(`/verses${p.toString() ? `?${p}` : ''}`);
         items = (res?.items || []).map((v) => ({ verse: v }));
         const total = res?.total ?? items.length;
-        countText = `${total} ${total === 1 ? 'sher' : 'ashʿār'}`;
+        countText = `${total} ${total === 1 ? 'verse' : 'verses'}`;
       }
       if (mine !== reqToken || !isCurrent()) return;
       if (!items.length) {
@@ -882,7 +875,7 @@ async function renderLibrary(main, { params, isCurrent }) {
           motifRow.querySelectorAll('.chip').forEach((c) => c.setAttribute('aria-pressed', String(c.dataset.slug === state.motif)));
           refresh();
         },
-      }, `#${slug}`, m.verse_count ? el('span', { class: 'count', text: m.verse_count }) : null);
+      }, `#${motifLabel(m)}`, m.verse_count ? el('span', { class: 'count', text: m.verse_count }) : null);
       chip.dataset.slug = slug;
       motifRow.append(chip);
     });
@@ -918,16 +911,15 @@ function verseItem(v, { match_kind, matched_text, current = false } = {}) {
   const status = attributionOf(v);
   return el('li', { class: `verse-item${current ? ' current' : ''}` },
     el('a', { href: `#/verse/${encodeURIComponent(v.id)}`, 'aria-current': current ? 'true' : null },
-      urdu ? el('div', { class: 'urdu', lang: 'ur', dir: 'rtl', text: urdu }) : null,
-      hindi ? el('div', { class: 'hindi', lang: 'hi', dir: 'ltr', text: hindi }) : null,
-      roman ? el('span', { class: `roman${urdu || hindi ? ' roman-toggleable' : ''}`, text: roman }) : null,
+      scriptLines({ hindi, roman, urdu }),
+      v.literal ? el('p', { class: 'summary-meaning', text: v.literal }) : null,
       el('div', { class: 'item-meta' },
         Number.isFinite(v.position) ? el('span', { class: 'pos', text: `#${v.position}` }) : null,
         poet ? el('span', { text: poet }) : null,
         status === 'disputed' || status === 'suggested' ? statusBadge(status) : null,
         workTitle ? el('span', { text: `· ${workTitle}` }) : null,
         v.role ? el('span', { text: `· ${roleLabel(v.role)}` }) : null,
-        v.dil_count ? el('span', { class: 'mono', title: 'Dil', text: `♥ ${v.dil_count}` }) : null,
+        v.dil_count ? el('span', { class: 'mono', title: 'Hearts given', text: `♥ ${v.dil_count}` }) : null,
         match_kind ? el('span', { class: 'badge match', title: 'Why this verse matched', text: String(match_kind).replace(/_/g, '-') }) : null,
         matched_text && matched_text !== roman && matched_text !== urdu && matched_text !== hindi ? el('span', { class: 'matched', text: `“${matched_text}”` }) : null)));
 }
@@ -936,7 +928,111 @@ function verseItem(v, { match_kind, matched_text, current = false } = {}) {
    View · Verse detail
    ======================================================================== */
 
-async function renderVerse(main, { arg, isCurrent }) {
+function authorFinder(verse, post, reload, research) {
+  const reading = preferredReading(verse);
+  if (research.readingId !== reading?.id) {
+    research.readingId = reading?.id;
+    research.matches.clear();
+    research.started = false;
+  }
+  const lines = (reading?.lines || []).filter((l) => ['hi', 'ur', 'roman'].includes(l.script));
+  const choices = lines.filter((l) => {
+    const words = l.text.match(/[\p{L}\p{N}\p{M}]+/gu) || [];
+    return words.length >= 3 && words.join(' ').length >= 10 && l.text.length <= 300;
+  });
+  const choose = selectOf('author-line', choices.map((l, i) => [String(i), `${l.script} · ${l.line_no} · ${l.text}`]), '0');
+  const search = el('button', { type: 'button', class: 'btn', text: 'Search archives' });
+  const retry = el('button', { type: 'button', class: 'btn ghost', text: 'Check again', hidden: true });
+  const status = el('p', { class: 'field-help', role: 'status' });
+  const results = el('ul', { class: 'claim-list' });
+  const summary = el('summary', { text: 'Find the poet' });
+  const finder = el('details', { class: 'author-finder', open: research.open },
+    summary, status, retry, results,
+    choices.length ? el('div', { class: 'author-search' },
+      field('Look up a line from the preferred reading', choose),
+      el('div', { class: 'form-actions' }, search,
+        el('span', { class: 'field-help', text: 'Sends only this line to Rekhta and Sufinama, plus Hindwi for Hindi.' }))) : null);
+
+  const draw = () => {
+    const matches = [...research.matches.values()].sort((a, b) => b.line_numbers.length - a.line_numbers.length || b.exact - a.exact);
+    const names = new Set(matches.map((m) => m.person_name));
+    const note = names.size > 1 ? 'Several credits found. Check for different sections, spellings or conflicting sources.'
+      : matches.length ? 'Check the source before crediting the poet. A matching line can be quoted in another composition.'
+      : 'No close matches yet. Try another distinctive line or add a source below.';
+    summary.textContent = matches.length ? `Find the poet · ${matches.length} source match${matches.length === 1 ? '' : 'es'}` : 'Find the poet';
+    status.textContent = [note, research.notice].filter(Boolean).join(' ');
+    results.replaceChildren(...matches.map((m) => {
+      const partial = m.line_numbers.length < Math.max(...lines.map((l) => l.line_no));
+      const samples = lines.filter((l) => l.script === m.script && m.line_numbers.includes(l.line_no));
+      const saved = verse.claims.some((c) => c.person_name === m.person_name && c.evidence.some((e) =>
+        e.stance === 'supporting' && e.url === m.url && e.locator === `${m.script} · lines ${m.line_numbers.join(', ')}`));
+      const btn = el('button', { class: 'btn', type: 'button', disabled: saved,
+        text: saved ? 'Evidence saved' : partial ? 'Save for matched lines' : 'Save as evidence' });
+      const error = el('p', { class: 'form-error', role: 'alert', hidden: true });
+      btn.addEventListener('click', async () => {
+        btn.disabled = true;
+        try {
+          await post('author-evidence', { ...m, reading_id: reading.id });
+          cache.poets = null;
+          await reload('Evidence saved. Existing attribution decisions are unchanged.');
+        } catch (err) {
+          btn.disabled = false;
+          error.hidden = false;
+          error.textContent = err.message;
+        }
+      });
+      return el('li', { class: 'claim' },
+        el('div', { class: 'claim-head' }, el('strong', { class: 'who', dir: 'auto', text: m.person_name }),
+          el('span', { class: 'stance', text: partial ? 'Selected lines only' : 'Whole reading' })),
+        el('p', { class: 'rationale', dir: 'auto', text: samples[0]?.text }),
+        el('p', { class: 'source', text: `${m.script} · ${m.exact} exact · ${samples.length - m.exact} close` }),
+        samples.length > 1 ? el('details', {},
+          el('summary', { text: `See all ${samples.length} matched lines` }),
+          samples.map((l) => el('p', { class: 'rationale', dir: 'auto', text: `${l.line_no}. ${l.text}` })))
+          : el('span', { class: 'stance', text: `Line ${samples[0]?.line_no}` }),
+        el('div', { class: 'form-actions' },
+          el('a', { href: safeUrl(m.url), target: '_blank', rel: 'noopener noreferrer', text: m.source_title + ' ↗' }), btn), error);
+    }));
+  };
+
+  const lookup = async (line) => {
+    search.disabled = true;
+    retry.hidden = true;
+    status.textContent = line ? 'Checking the selected line against poetry archives…' : 'Comparing lines with sourced readings in Bayāz and the Ajab Shahar catalogue…';
+    try {
+      const response = await post('authors', line ? { reading_id: reading.id, script: line.script, line_no: line.line_no } : {});
+      if (research.readingId !== reading.id) return;
+      if (response.reading_id !== reading.id) throw new Error('This reading changed. Reopen the verse to search again.');
+      for (const m of response.matches) {
+        research.matches.set(JSON.stringify([m.person_name, m.url, m.script]), m);
+      }
+      research.notice = response.unavailable.length ? `Unavailable now — ${response.unavailable.join(', ')}.`
+        : line && !response.matches.length ? 'No new match for this line.' : '';
+      retry.hidden = !response.unavailable.length || Boolean(line);
+      draw();
+    } catch (err) {
+      status.textContent = err.message;
+      retry.hidden = false;
+    } finally {
+      search.disabled = false;
+    }
+  };
+  retry.onclick = () => lookup();
+  search.onclick = () => lookup(choices[choose.selectedIndex]);
+  const start = () => {
+    research.open = finder.open;
+    if (!finder.open || research.started) return;
+    research.started = true;
+    lookup();
+  };
+  finder.addEventListener('toggle', start);
+  if (research.started) draw();
+  else if (finder.open) start();
+  return finder;
+}
+
+async function renderVerse(main, { arg, params, isCurrent }) {
+  const research = { matches: new Map(), open: params.has('authors') };
   if (!arg) { go('#/library'); return; }
   const id = encodeURIComponent(arg);
   const verse = await api(`/verses/${id}`);
@@ -947,14 +1043,14 @@ async function renderVerse(main, { arg, isCurrent }) {
     const fresh = await api(`/verses/${id}`);
     if (!isCurrent()) return;
     const y = window.scrollY;
-    main.replaceChildren(verseDetail(fresh, reload));
+    main.replaceChildren(verseDetail(fresh, reload, research));
     window.scrollTo({ top: y });
     if (message) toast(message);
   };
-  main.replaceChildren(verseDetail(verse, reload));
+  main.replaceChildren(verseDetail(verse, reload, research));
 }
 
-function verseDetail(verse, reload) {
+function verseDetail(verse, reload, research) {
   const vid = encodeURIComponent(verse.id);
   const post = (path, body) => api(`/verses/${vid}/${path}`, { method: 'POST', body });
   const poet = poetOf(verse);
@@ -970,9 +1066,9 @@ function verseDetail(verse, reload) {
     statusBadge(status),
     work?.title ? [el('span', { class: 'sep', text: '·' }), el('span', { text: work.title })] : null,
     verse.role ? [el('span', { class: 'sep', text: '·' }), el('span', { text: roleLabel(verse.role) })] : null,
-    Number.isFinite(verse.position) ? el('span', { class: 'mono', text: `sher ${verse.position}` }) : null));
+    Number.isFinite(verse.position) ? el('span', { class: 'mono', text: `Verse ${verse.position}` }) : null));
 
-  page.append(readingViewer(verse));
+  page.append(authorFinder(verse, post, reload, research), readingViewer(verse), literalMeaning(groups));
 
   if (Array.isArray(verse.motifs) && verse.motifs.length) {
     page.append(el('div', { class: 'motif-tags' }, verse.motifs.map((m) =>
@@ -995,10 +1091,10 @@ function verseDetail(verse, reload) {
       el('div', { class: 'field-row' },
         field('Kind', selectOf('kind', [['performed', 'As sung (performed)'], ['published', 'As published'], ['remembered', 'As remembered']], 'performed')),
         field('Source label', el('input', { type: 'text', name: 'source_label', placeholder: 'e.g. Abida Parveen, 1994 live' }))),
-      field('Roman', el('textarea', { name: 'roman_lines', rows: '2', placeholder: 'One line per misra' }),
-        { help: 'Fill at least one of Roman, Urdu or Devanagari.' }),
-      field('Urdu', el('textarea', { name: 'urdu_lines', class: 'urdu-input', dir: 'rtl', lang: 'ur', rows: '2' })),
-      field('Devanagari / Hindi', el('textarea', { name: 'hindi_lines', class: 'hindi-input', dir: 'ltr', lang: 'hi', rows: '2', placeholder: 'दोहा / पंक्ति (वैकल्पिक)' })),
+      field('Devanagari', el('textarea', { name: 'hindi_lines', class: 'hindi-input', lang: 'hi', rows: '2' }),
+        { help: 'Enter the verse in at least one script. Keep the original line breaks.' }),
+      field('Roman', el('textarea', { name: 'roman_lines', rows: '2' })),
+      field('Urdu script', el('textarea', { name: 'urdu_lines', class: 'urdu-input', dir: 'rtl', lang: 'ur', rows: '2' })),
       el('label', { class: 'check' }, el('input', { type: 'checkbox', name: 'make_preferred' }), 'Make this the preferred reading'),
     ], (data) => {
       const lines = {
@@ -1007,7 +1103,7 @@ function verseDetail(verse, reload) {
         hindi_lines: asLines(fd(data, 'hindi_lines')),
       };
       if (!lines.roman_lines.length && !lines.urdu_lines.length && !lines.hindi_lines.length) {
-        throw new Error('Write the reading in Roman, Urdu or Devanagari first.');
+        throw new Error('Write the reading in Devanagari, Roman or Urdu script first.');
       }
       return post('readings', compact({
         kind: fd(data, 'kind'), source_label: fd(data, 'source_label'),
@@ -1018,9 +1114,8 @@ function verseDetail(verse, reload) {
 
   // Meanings
   const meaningBlocks = [
-    ['literal', 'Literal'],
-    ['haqiqi', 'Ishq-e-Haqiqi · Sufi'],
-    ['majazi', 'Ishq-e-Majazi · Romantic'],
+    ['haqiqi', 'Spiritual love'],
+    ['majazi', 'Romantic love'],
     ['other', 'Other readings'],
   ].filter(([k]) => groups[k].length).map(([k, label]) => el('div', { class: 'meaning-block' },
     el('p', { class: 'meaning-label', text: label }),
@@ -1029,7 +1124,7 @@ function verseDetail(verse, reload) {
   const personal = groups.personal.slice().sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
   page.append(el('section', { class: 'section', 'aria-label': 'Meanings' },
     el('h2', { class: 'section-title', text: 'Understand' }),
-    meaningBlocks.length ? meaningBlocks : el('p', { class: 'empty-line', text: 'No meanings written yet.' }),
+    meaningBlocks,
     personal.length ? el('div', { class: 'meaning-block' },
       el('p', { class: 'meaning-label', text: 'Your reflections' }),
       el('ul', { class: 'note-list' }, personal.map((n) => el('li', {},
@@ -1037,15 +1132,15 @@ function verseDetail(verse, reload) {
         el('p', { class: 'prose', text: n.body }))))) : null,
     inlineForm('+ Add note / interpretation', () => [
       el('div', { class: 'field-row' },
-        field('Kind', selectOf('kind', [['personal', 'Personal reflection'], ['literal', 'Literal'], ['haqiqi', 'Ishq-e-Haqiqi · Sufi'], ['majazi', 'Ishq-e-Majazi · Romantic']], 'personal')),
+        field('Kind', selectOf('kind', [['personal', 'Personal reflection'], ['literal', 'English meaning'], ['haqiqi', 'Spiritual love'], ['majazi', 'Romantic love']], 'personal')),
         field('Author', el('input', { type: 'text', name: 'author', placeholder: 'optional — e.g. Faiz’s commentary' }))),
       field('Text', el('textarea', { name: 'body', required: true, rows: '4' }), { required: true }),
     ], (data) => post('interpretations', compact({ kind: fd(data, 'kind'), body: fd(data, 'body'), author: fd(data, 'author') })),
     () => reload('Note kept.'))));
 
   // Lughat
-  page.append(el('section', { class: 'section', 'aria-label': 'Words in this sher' },
-    el('h2', { class: 'section-title' }, 'Words in this sher', el('span', { class: 'hint', text: 'tap a word' })),
+  page.append(el('section', { class: 'section', 'aria-label': 'Words in this verse' },
+    el('h2', { class: 'section-title' }, 'Words in this verse', el('span', { class: 'hint', text: 'tap a word' })),
     lughatPills(verse.lexemes)));
 
   // Attribution & evidence
@@ -1053,27 +1148,28 @@ function verseDetail(verse, reload) {
   page.append(el('section', { class: 'section', 'aria-label': 'Attribution and evidence' },
     el('h2', { class: 'section-title', text: 'Attribution & evidence' }),
     claims.length ? el('ul', { class: 'claim-list' }, claims.map((c) => {
-      const src = safeUrl(c.source_url || c.source?.url);
-      const srcTitle = c.source_title || c.source?.title;
       return el('li', { class: 'claim' },
         el('div', { class: 'claim-head' },
           el('span', { class: 'who', text: c.person_name || c.person?.name || 'Unknown' }),
           statusBadge(c.status),
-          c.stance ? el('span', { class: 'stance', text: c.stance }) : null),
+          c.relation === 'excerpt' ? el('span', { class: 'stance', text: 'Selected lines only' }) : null),
         c.rationale ? el('p', { class: 'rationale', text: c.rationale }) : null,
-        srcTitle || src ? el('p', { class: 'source' }, 'Source: ',
-          src ? el('a', { href: src, target: '_blank', rel: 'noopener noreferrer', text: srcTitle || src }) : srcTitle) : null);
+        (c.evidence || []).map((e) => {
+          const url = safeUrl(e.url);
+          return el('p', { class: 'source' }, titleCase(e.stance), ' · ',
+            url ? el('a', { href: url, target: '_blank', rel: 'noopener noreferrer', text: e.source_title || url }) : e.source_title,
+            e.locator ? ` · ${e.locator}` : null);
+        }));
     })) : el('p', { class: 'empty-line', text: 'No attribution recorded yet.' }),
     inlineForm('+ Add attribution claim', () => [
       el('div', { class: 'field-row' },
         field('Poet / person', el('input', { type: 'text', name: 'person_name', required: true, list: 'poet-names' }), { required: true }),
         field('Status', selectOf('status', [['accepted', 'accepted'], ['supported', 'supported'], ['suggested', 'suggested'], ['disputed', 'disputed']], 'suggested'))),
-      field('Rationale', el('textarea', { name: 'rationale', rows: '2', placeholder: 'Why — diwan reference, takhallus in maqta, scholar’s note…' })),
+      field('Rationale', el('textarea', { name: 'rationale', rows: '2', placeholder: 'Evidence such as a pen name in the closing couplet or a published source' })),
       el('div', { class: 'field-row' },
         field('Source title', el('input', { type: 'text', name: 'source_title', placeholder: 'e.g. Kulliyat, Rekhta' })),
         field('Source URL', el('input', { type: 'url', name: 'source_url', placeholder: 'https://…' }))),
-      field('Stance', el('input', { type: 'text', name: 'stance', list: 'stance-options', placeholder: 'optional — supports / disputes' })),
-      el('datalist', { id: 'stance-options' }, el('option', { value: 'supports' }), el('option', { value: 'disputes' })),
+      field('Stance', selectOf('stance', [['supporting', 'Supporting'], ['contradicting', 'Contradicting']], 'supporting')),
       poetDatalist(),
     ], (data) => post('claims', compact({
       person_name: fd(data, 'person_name'), status: fd(data, 'status'), rationale: fd(data, 'rationale'),
@@ -1091,7 +1187,7 @@ function verseDetail(verse, reload) {
       field('URL', el('input', { type: 'url', name: 'url', required: true, placeholder: 'https://youtube.com/watch?v=…' }), { required: true }),
       el('div', { class: 'field-row' },
         field('Timestamp', el('input', { type: 'text', name: 'timestamp', placeholder: '14:20 or 14m20s', inputmode: 'text' })),
-        field('Role', selectOf('role', [['base', 'base'], ['girah', 'girah'], ['stage_addition', 'stage addition']], 'base'))),
+        field('Role', selectOf('role', [['base', 'base'], ['girah', 'Inserted verse'], ['stage_addition', 'stage addition']], 'base'))),
       field('Note', el('input', { type: 'text', name: 'note', placeholder: 'optional — e.g. repeated thrice, sargam before' })),
     ], (data) => {
       const ts = fd(data, 'timestamp');
@@ -1115,7 +1211,7 @@ function verseDetail(verse, reload) {
     page.append(el('section', { class: 'section', 'aria-label': 'The whole ghazal' },
       el('h2', { class: 'section-title' }, `From the same ${work?.kind ? String(work.kind).toLowerCase() : 'work'}`,
         work?.title ? el('span', { class: 'hint', text: work.title }) : null,
-        work?.radif ? el('span', { class: 'hint', text: `radif: ${work.radif}` }) : null),
+        work?.radif ? el('span', { class: 'hint', text: `Refrain · ${work.radif}` }) : null),
       el('ul', { class: 'verse-list' }, all.map((s) => verseItem(s, { current: String(s.id) === String(verse.id) })))));
   }
 
@@ -1140,7 +1236,7 @@ async function renderLughat(main, { params, isCurrent }) {
   const items = res?.items || [];
   const input = el('input', {
     type: 'search', value: params.get('q') || '', autocomplete: 'off',
-    placeholder: 'Filter words — e.g. "fana", "chadariya", "دیر", "चदरिया"', 'aria-label': 'Filter the lughat',
+    placeholder: 'Search by word or meaning — e.g. फ़ना, fana, mirror', 'aria-label': 'Filter the glossary',
   });
   const origins = [...new Set(items.map((i) => i.origin).filter(Boolean))].sort();
   let origin = '';
@@ -1167,7 +1263,7 @@ async function renderLughat(main, { params, isCurrent }) {
       return hay.some((h) => h.includes(fq));
     });
     if (!items.length) {
-      list.replaceChildren(el('p', { class: 'quiet-state', text: 'Your lughat is empty. Words gather here as you annotate verses.' }));
+      list.replaceChildren(el('p', { class: 'quiet-state', text: 'Your glossary is empty. Words gather here as you annotate verses.' }));
       return;
     }
     if (!shown.length) { list.replaceChildren(el('p', { class: 'quiet-state', text: 'No word matches that.' })); return; }
@@ -1179,8 +1275,8 @@ async function renderLughat(main, { params, isCurrent }) {
 
   main.replaceChildren(
     el('header', { class: 'view-head' },
-      el('h1', { class: 'view-title' }, 'Lughat ', el('span', { class: 'muted', lang: 'ur', text: 'لغت' })),
-      el('p', { class: 'view-sub', text: 'Your personal glossary — each word with its sense, its resonance, and every sher where it lives.' })),
+      el('h1', { class: 'view-title', text: 'Glossary' }),
+      el('p', { class: 'view-sub', text: 'Look up a word, its English meaning and the verses where it appears.' })),
     el('div', { class: 'search-wrap' }, input),
     originRow ? el('div', { class: 'filters' }, originRow) : null,
     list);
@@ -1191,21 +1287,17 @@ function lughatEntry(lx) {
   const verses = Array.isArray(lx.verses) ? lx.verses : [];
   return el('li', { class: 'lughat-entry' },
     el('div', { class: 'lughat-head' },
-      lx.headword_ur ? el('span', { class: 'urdu', lang: 'ur', dir: 'rtl', text: lx.headword_ur }) : null,
-      lx.headword_hi ? el('span', { class: 'hindi', lang: 'hi', dir: 'ltr', text: lx.headword_hi }) : null,
-      el('span', { class: 'headword-roman', text: lx.headword_roman || '' }),
+      headword(lx),
       lx.origin ? el('span', { class: 'badge', text: lx.origin }) : null),
     lx.gloss ? el('p', { class: 'gloss-line', text: lx.gloss }) : null,
     lx.resonance ? el('p', { class: 'resonance', text: lx.resonance }) : null,
     verses.length ? el('details', {},
-      el('summary', { text: `Appears in ${verses.length} ${verses.length === 1 ? 'sher' : 'ashʿār'}` }),
+      el('summary', { text: `Appears in ${verses.length} ${verses.length === 1 ? 'verse' : 'verses'}` }),
       el('ul', { class: 'occurrences' }, verses.map((v) => {
         const first = summaryLines(v);
         return el('li', {},
           el('a', { href: `#/verse/${encodeURIComponent(v.id)}` },
-            first.urdu ? el('span', { class: 'urdu', lang: 'ur', dir: 'rtl', text: first.urdu }) : null,
-            first.hindi ? el('span', { class: 'hindi', lang: 'hi', dir: 'ltr', text: first.hindi }) : null,
-            first.roman ? el('span', { class: `roman${first.urdu || first.hindi ? ' roman-toggleable' : ''}`, text: first.roman }) : null,
+            scriptLines(first),
             v.poet_name ? el('span', { class: 'by', text: v.poet_name }) : null));
       }))) : null);
 }
@@ -1632,7 +1724,7 @@ function channelProgressCard(ch, syncOne) {
       metric('Indexed', fmtCount(ch.indexed_videos)),
       metric('Inspected', fmtCount(ch.inspected_videos)),
       metric('Transcribed', fmtCount(ch.transcribed_videos)),
-      metric('Stored', `${fmtCount(ch.stored_videos)}`, `${fmtCount(ch.stored_verses)} ashʿār`),
+      metric('Stored', `${fmtCount(ch.stored_videos)}`, `${fmtCount(ch.stored_verses)} verses`),
       runtime ? metric('Runtime', runtime) : null),
     hasTotal
       ? el('div', { class: 'progress-block' },
@@ -1664,15 +1756,15 @@ function storehouseSection(ov) {
   return el('section', { class: 'stats-section', 'aria-labelledby': 'stats-store' },
     el('h2', { class: 'section-title', id: 'stats-store', text: 'Your storehouse' }),
     el('div', { class: 'figure-grid' },
-      figure(fmtCount(ov.verses), 'Ashʿār', 'verses'),
+      figure(fmtCount(ov.verses), 'Verses'),
       figure(fmtCount(ov.works), 'Works'),
       figure(fmtCount(ov.poets), 'Poets'),
       figure(fmtCount(ov.performers), 'Performers'),
-      figure(fmtCount(ov.lexemes), 'Lughat words'),
+      figure(fmtCount(ov.lexemes), 'Glossary words'),
       figure(fmtCount(ov.motifs), 'Motifs'),
       figure(fmtCount(ov.recordings), 'Recordings'),
       figure(fmtCount(ov.reflections), 'Personal notes'),
-      figure(fmtCount(ov.total_dil), 'Dil', 'hearts given'),
+      figure(fmtCount(ov.total_dil), 'Hearts given'),
       figure(`${fmtCount(ov.visited_verses)} · ${fmtCount(ov.unvisited_verses)}`, 'Visited · Waiting',
         `${fmtCount(ov.visited_verses)} visited · ${fmtCount(ov.unvisited_verses)} waiting`)));
 }
@@ -1693,21 +1785,21 @@ function coverageSection(ov, scripts, coverage, attribution) {
 
   return el('section', { class: 'stats-section', 'aria-labelledby': 'stats-depth' },
     el('h2', { class: 'section-title', id: 'stats-depth' }, 'Essence & depth',
-      el('span', { class: 'hint', text: total ? `out of ${fmtCount(total)} ashʿār` : '' })),
+      el('span', { class: 'hint', text: total ? `out of ${fmtCount(total)} verses` : '' })),
     el('div', { class: 'two-col' },
       el('div', { class: 'col-panel' },
         el('h3', { class: 'panel-title', text: 'Scripts' }),
         rows([
-          ['Urdu Nastaliq', scripts.urdu, 'strong'],
           ['Devanagari', scripts.hindi, 'strong'],
-          ['Roman Urdu', scripts.roman, 'strong'],
+          ['Roman', scripts.roman, 'strong'],
+          ['Urdu script', scripts.urdu, 'strong'],
         ]),
         el('h3', { class: 'panel-title', text: 'Meaning & absorption' }),
         rows([
           ['Literal translation', coverage.with_literal],
-          ['Ishq-e-Haqiqi (Sufi)', coverage.with_haqiqi],
-          ['Ishq-e-Majazi (Romantic)', coverage.with_majazi],
-          ['Linked Lughat', coverage.with_lughat],
+          ['Spiritual love', coverage.with_haqiqi],
+          ['Romantic love', coverage.with_majazi],
+          ['Linked glossary', coverage.with_lughat],
           ['Personal notes', coverage.with_personal_note],
           ['Audio timestamps', coverage.with_recording],
           ['Variant readings', coverage.with_variants],
@@ -1737,45 +1829,46 @@ function lovedSection(poets, motifs, loved) {
         list(poets, (p) => el('li', null,
           el('a', { href: `#/library?poet=${encodeURIComponent(p.name || '')}` },
             el('span', { class: 'rank-name', text: p.name || 'Unknown' }),
-            el('span', { class: 'rank-count mono', text: countNote(p.verse_count, 'sher', 'ashʿār') }))),
+            el('span', { class: 'rank-count mono', text: countNote(p.verse_count, 'verse', 'verses') }))),
         'No poets attributed yet.')),
       el('div', { class: 'col-panel' },
         el('h3', { class: 'panel-title', text: 'Motifs' }),
         list(motifs, (m) => el('li', null,
           el('a', { href: `#/library?motif=${encodeURIComponent(m.slug || '')}` },
-            el('span', { class: 'rank-name', text: `#${m.label || m.slug || ''}` }),
-            el('span', { class: 'rank-count mono', text: countNote(m.verse_count, 'sher', 'ashʿār') }))),
+            el('span', { class: 'rank-name', text: `#${motifLabel(m)}` }),
+            el('span', { class: 'rank-count mono', text: countNote(m.verse_count, 'verse', 'verses') }))),
         'No motifs tagged yet.')),
       el('div', { class: 'col-panel' },
-        el('h3', { class: 'panel-title', text: 'Most loved · Dil' }),
+        el('h3', { class: 'panel-title', text: 'Most loved' }),
         list(loved, (v) => el('li', null,
           el('a', { class: 'loved-line', href: `#/verse/${encodeURIComponent(v.id)}` },
             el('span', { class: 'rank-name loved-text', dir: 'auto', text: v.first_line || 'Untitled verse' }),
             el('span', { class: 'rank-count mono' },
               v.poet_name ? `${v.poet_name} · ` : '',
               `♥ ${fmtCount(v.dil_count)} · ${countNote(v.visits, 'visit', 'visits')}`))),
-        'No hearts given yet — mark a verse with Dil to see it here.'))));
+        'No hearts given yet — give a verse a heart to see it here.'))));
 }
 
 /* ========================================================================
    View · Capture
    ======================================================================== */
 
-/** Set a named form control's value and nudge listeners; returns true if it changed. */
-function setField(form, name, value) {
-  const control = form.elements.namedItem(name);
-  if (!control || value === null || value === undefined) return false;
-  const text = Array.isArray(value) ? value.join('\n') : String(value);
-  if (!text.trim()) return false;
-  control.value = text;
-  control.dispatchEvent(new Event('input', { bubbles: true }));
-  return true;
+// Only link another performance of a selection when the whole sequence recurs.
+function performanceStarts(lines, groups) {
+  const first = lines[0];
+  if (!first.starts_ms || first.starts_ms.length === 1) return [first.start_ms];
+  if (lines.length === 1) return first.starts_ms;
+  const timeline = groups.flatMap((group) => group.starts_ms.map((time) => ({ time, group })))
+    .sort((a, b) => a.time - b.time);
+  const starts = [first.start_ms];
+  timeline.forEach(({ time, group }, i) => {
+    if (group === first && time > first.start_ms && lines.every((line, j) => timeline[i + j]?.group === line)) {
+      starts.push(time);
+    }
+  });
+  return starts;
 }
 
-/**
- * "Start from a YouTube video" strip: inspect a URL via the backend (yt-dlp), show the
- * details + detected credits, and let the user pick subtitle lines into the Capture form.
- */
 function youtubeInspector(form, { initialUrl = '' } = {}) {
   const urlInput = el('input', {
     type: 'url', value: initialUrl, placeholder: 'https://www.youtube.com/watch?v=…',
@@ -1785,33 +1878,26 @@ function youtubeInspector(form, { initialUrl = '' } = {}) {
   const status = el('p', { class: 'yt-status', role: 'status', hidden: true });
   const result = el('div');
   const strip = el('details', { class: 'yt-strip', open: Boolean(initialUrl) },
-    el('summary', { text: 'Start from a YouTube video (optional)' }),
-    el('p', { class: 'yt-hint', text: 'Paste a video link — Bayāz reads its title, credits and any human subtitles, so you can pick the verse lines instead of typing them.' }),
+    el('summary', { text: initialUrl ? 'Collect from YouTube' : 'Start from a YouTube video (optional)' }),
+    el('p', { class: 'yt-hint', text: 'Paste a link to collect a performance or pick a verse from its subtitles.' }),
     el('div', { class: 'yt-row' }, urlInput, fetchBtn),
     status,
     result);
 
   let current = null;
-  let reqToken = 0;
-
   const applyDetails = (data, { quiet = false } = {}) => {
     const c = data?.credits || {};
     const videoUrl = safeUrl(data?.url) || youtubeWatchUrl(data);
-    const filled = [
-      setField(form, 'recording_url', videoUrl),
-      setField(form, 'recording_performer', c.performer),
-      setField(form, 'poet_name', c.poet),
-      setField(form, 'source_title', data?.channel),
-      setField(form, 'source_url', videoUrl),
-    ].filter(Boolean).length;
-    if (!quiet) {
-      toast(filled ? 'Video details placed in the form.' : 'Nothing new to place — the video had no credits.');
-      revealForm(form);
-    }
-    return filled;
+    const fields = {
+      recording_url: videoUrl, recording_performer: c.performer, poet_name: c.poet,
+      source_title: data.title, source_url: videoUrl, reading_kind: 'performed',
+    };
+    for (const [key, value] of Object.entries(fields)) form.elements.namedItem(key).value = value || '';
+    if (!quiet) revealForm(form);
   };
 
   const inspect = async () => {
+    if (fetchBtn.disabled) return;
     const raw = urlInput.value.trim();
     if (!safeUrl(raw)) {
       status.className = 'yt-status form-error';
@@ -1820,103 +1906,160 @@ function youtubeInspector(form, { initialUrl = '' } = {}) {
       urlInput.focus();
       return;
     }
-    const mine = ++reqToken;
     strip.open = true;
     fetchBtn.disabled = true;
+    urlInput.readOnly = true;
     status.className = 'yt-status';
     status.textContent = 'Reading YouTube details & subtitles via yt-dlp…';
     status.hidden = false;
     result.replaceChildren();
     try {
       const data = await api('/youtube/inspect', { method: 'POST', body: { url: raw } });
-      if (mine !== reqToken) return;
       current = data;
       const segs = Array.isArray(data?.segments) ? data.segments : [];
+      const folded = segs.length - (data.subtitle_groups?.length ?? segs.length);
       status.textContent = segs.length
-        ? `Found ${segs.length} subtitle line${segs.length === 1 ? '' : 's'} — tick the verse you heard.`
-        : 'No subtitles found — the verse lines are ready for you to type below.';
-      result.replaceChildren(videoSummary(data, () => applyDetails(data)), segs.length ? subtitlePicker(data, segs) : null);
+        ? `${segs.length} subtitle cues${folded ? ` · ${folded} repeats or partial lines folded` : ''}`
+        : 'No human subtitles found. Use the video details and enter the verse below.';
+      result.replaceChildren(videoSummary(data, () => applyDetails(data)));
+      if (segs.length) result.append(subtitlePicker(data, segs));
     } catch (err) {
-      if (mine !== reqToken) return;
       status.className = 'yt-status form-error';
       status.textContent = err.message || String(err);
     } finally {
-      if (mine === reqToken) fetchBtn.disabled = false;
+      fetchBtn.disabled = false;
+      urlInput.readOnly = false;
     }
   };
 
   const subtitlePicker = (data, segs) => {
-    const credits = data?.credits || {};
-    const filter = el('input', { type: 'search', placeholder: 'Find a phrase — e.g. "चदरिया", "sheet", "ghunghat"', 'aria-label': 'Filter subtitle lines', autocomplete: 'off' });
+    const credits = data.credits || {};
+    const groups = data.subtitle_groups || segs;
+    const filter = el('input', { type: 'search', placeholder: 'Find a phrase or timestamp', 'aria-label': 'Filter subtitle lines', autocomplete: 'off' });
     const countEl = el('span', { class: 'sub-count', 'aria-live': 'polite' });
-    const useBtn = el('button', { type: 'button', class: 'btn primary', text: 'Use selected lines in form', disabled: true });
-    const rows = segs.map((seg, idx) => {
-      const box = el('input', { type: 'checkbox', value: String(idx) });
-      const native = seg.hi
-        ? el('span', { class: 'hindi', lang: 'hi', dir: 'ltr', text: seg.hi })
-        : seg.ur ? el('span', { class: 'urdu', lang: 'ur', dir: 'rtl', text: seg.ur }) : null;
-      const ts = seg.timestamp_label || (Number.isFinite(seg.start_ms) ? fmtSeconds(seg.start_ms / 1000) : '');
-      const li = el('li', {},
-        el('label', { class: 'sub-row' },
-          box,
-          el('span', { class: 'ts', text: ts }),
-          el('span', { class: 'sub-text' },
-            native,
-            seg.hi && seg.ur ? el('span', { class: 'urdu', lang: 'ur', dir: 'rtl', text: seg.ur }) : null,
-            seg.en ? el('span', { class: 'sub-en', lang: 'en', text: seg.en }) : null)));
-      const hay = [seg.hi, seg.ur, seg.en, ts].map((x) => String(x || '').toLowerCase()).join('\n');
-      return { li, box, seg, hay };
-    });
-    const list = el('ul', { class: 'sub-list', 'aria-label': 'Subtitle lines' }, rows.map((r) => r.li));
+    const raw = el('input', { type: 'checkbox' });
+    const list = el('ul', { class: 'sub-list', 'aria-label': 'Subtitle lines' });
+    const add = el('button', { type: 'button', class: 'btn primary' });
+    const edit = el('button', { type: 'button', class: 'btn', text: 'Edit before saving' });
+    const message = el('p', { class: 'yt-hint', role: 'status' });
+    const failure = el('p', { class: 'form-error', role: 'alert', hidden: true });
+    let rows = [];
+    let saving = false;
 
-    const selected = () => rows.filter((r) => r.box.checked);
+    // With no boxes ticked, Add acts on the visible results. A selection spans filters.
+    const picked = () => {
+      const checked = rows.filter((r) => r.box.checked);
+      return (checked.length ? checked : rows.filter((r) => !r.li.hidden)).map((r) => r.seg);
+    };
     const sync = () => {
-      const n = selected().length;
-      useBtn.disabled = n === 0;
-      countEl.textContent = n ? `${n} selected` : `${segs.length} lines`;
+      const selected = rows.filter((r) => r.box.checked);
+      const lines = picked();
+      const original = lines.some((s) => s.hi || s.ur);
+      const n = lines.length;
+      const hidden = selected.filter((r) => r.li.hidden).length;
+      countEl.textContent = selected.length
+        ? `${n} selected${hidden ? ` (${hidden} hidden)` : ''}` : `${n} visible`;
+      add.disabled = saving || !original;
+      edit.disabled = saving || !n;
+      add.textContent = saving ? 'Adding…' : `Add ${n} line${n === 1 ? '' : 's'} to Bayāz`;
+      message.textContent = !n ? 'No lines match this filter.'
+        : !original ? 'Only English translation here. Edit to add the original verse, or select a Hindi or Urdu line.'
+        : 'Saves as one entry. Tick lines to keep just a verse, or use the filter to narrow the selection.';
+    };
+    const applyFilter = () => {
+      const q = normTitle(filter.value.trim());
+      rows.forEach((r) => { r.li.hidden = Boolean(q) && !r.hay.includes(q); });
+      sync();
+    };
+    const draw = () => {
+      const selected = new Set(rows.filter((r) => r.box.checked).flatMap((r) => r.indices));
+      rows = (raw.checked ? segs : groups).map((seg, idx) => {
+        const indices = seg.indices || [idx];
+        const box = el('input', { type: 'checkbox', checked: indices.some((i) => selected.has(i)) });
+        const times = indices.map((i) => segs[i].timestamp_label);
+        const repeats = seg.starts_ms?.length || 1;
+        const li = el('li', {},
+          el('label', { class: 'sub-row' }, box,
+            el('span', { class: 'ts', title: times.join(' · ') }, seg.timestamp_label,
+              repeats > 1 ? el('small', { text: `× ${repeats}` }) : null),
+            el('span', { class: 'sub-text' },
+              seg.hi ? el('span', { class: 'hindi', lang: 'hi', text: seg.hi }) : null,
+              seg.ur ? el('span', { class: `urdu${seg.hi ? ' optional-urdu' : ''}`, lang: 'ur', dir: 'rtl', text: seg.ur }) : null,
+              seg.en ? el('span', { class: 'sub-en', lang: 'en', text: seg.en }) : null)));
+        const hay = normTitle(indices.flatMap((i) => [segs[i].hi, segs[i].ur, segs[i].en, segs[i].timestamp_label]).join('\n'));
+        return { li, box, seg, hay, indices };
+      });
+      list.replaceChildren(...rows.map((r) => r.li));
+      applyFilter();
     };
     list.addEventListener('change', sync);
-    filter.addEventListener('input', debounce(() => {
-      const q = filter.value.trim().toLowerCase();
-      rows.forEach((r) => { r.li.hidden = Boolean(q) && !r.hay.includes(q); });
-    }, 120));
-
-    const selectVisible = el('button', { type: 'button', class: 'btn ghost', text: 'Tick visible',
+    raw.addEventListener('change', draw);
+    filter.addEventListener('input', applyFilter);
+    const selectVisible = el('button', { type: 'button', class: 'btn ghost', text: 'Select visible',
       onclick: () => { rows.forEach((r) => { if (!r.li.hidden) r.box.checked = true; }); sync(); } });
-    const clear = el('button', { type: 'button', class: 'btn ghost', text: 'Clear',
+    const clear = el('button', { type: 'button', class: 'btn ghost', text: 'Clear selection',
       onclick: () => { rows.forEach((r) => { r.box.checked = false; }); sync(); } });
 
-    useBtn.addEventListener('click', () => {
-      const picked = selected().map((r) => r.seg);
-      if (!picked.length) return;
-      const pickText = (key) => picked.map((s) => s[key]).filter((t) => t && String(t).trim()).map(String);
-      const hindi = pickText('hi');
-      const urdu = pickText('ur');
-      const english = pickText('en');
+    const textFields = (lines) => {
+      const text = (key) => lines.map((s) => s[key]).filter(Boolean);
+      const english = text('en');
+      const by = english.length && credits.translator ? `\n— translation: ${credits.translator}` : '';
+      return { hindi_lines: text('hi'), urdu_lines: text('ur'), literal: english.join('\n') + by };
+    };
+    edit.addEventListener('click', () => {
+      const lines = picked();
       applyDetails(data, { quiet: true });
-      setField(form, 'hindi_lines', hindi);
-      setField(form, 'urdu_lines', urdu);
-      if (english.length) {
-        const by = credits.translator ? `\n— translation: ${credits.translator}` : '';
-        setField(form, 'literal', `${english.join('\n')}${by}`);
-        const more = form.querySelector('details.capture-more');
-        if (more) more.open = true;
+      for (const [key, value] of Object.entries(textFields(lines))) {
+        form.elements.namedItem(key).value = Array.isArray(value) ? value.join('\n') : value;
       }
-      const first = picked[0];
-      setField(form, 'timestamp', first.timestamp_label || (Number.isFinite(first.start_ms) ? fmtSeconds(first.start_ms / 1000) : ''));
-      toast(`${picked.length} line${picked.length === 1 ? '' : 's'} placed in the form — add Roman or a note, then keep it.`);
+      const ms = lines[0].start_ms % 1000;
+      form.elements.namedItem('timestamp').value = lines[0].timestamp_label + (ms ? '.' + String(ms).padStart(3, '0') : '');
       revealForm(form);
     });
+    add.addEventListener('click', async () => {
+      const lines = picked();
+      if (saving || !lines.length) return;
+      saving = true;
+      fetchBtn.disabled = true;
+      urlInput.readOnly = true;
+      failure.hidden = true;
+      sync();
+      try {
+        const body = compact({
+          url: data.url, title: data.title, performer: credits.performer, poet: credits.poet,
+          ...textFields(lines), starts_ms: performanceStarts(lines, groups),
+        });
+        const saved = await api('/youtube/add', { method: 'POST', body });
+        cache.motifs = null;
+        cache.poets = null;
+        if (!strip.isConnected) return;
+        toast(saved.created ? 'Added to your Bayāz.' : 'Already in your Bayāz. Opening the saved verse.');
+        go(`#/verse/${encodeURIComponent(saved.id)}?authors=1`);
+      } catch (err) {
+        failure.textContent = err.message || String(err);
+        failure.hidden = false;
+      } finally {
+        saving = false;
+        fetchBtn.disabled = false;
+        urlInput.readOnly = false;
+        sync();
+      }
+    });
 
-    sync();
+    draw();
     return el('div', { class: 'sub-picker' },
+      el('div', { class: 'form-actions' }, add, edit),
+      message, failure,
       el('div', { class: 'sub-tools' }, filter, countEl, selectVisible, clear),
-      list,
-      el('div', { class: 'form-actions' }, useBtn,
-        el('span', { class: 'field-help', text: 'Devanagari → Hindi lines · Urdu → Urdu script · English → Literal meaning.' })));
+      groups.length < segs.length ? el('label', { class: 'sub-raw' }, raw, ' Show all cues, including repeats') : null,
+      list);
   };
 
   fetchBtn.addEventListener('click', inspect);
+  urlInput.addEventListener('input', () => {
+    status.hidden = true;
+    result.replaceChildren();
+  });
   urlInput.addEventListener('keydown', (ev) => {
     if (ev.key === 'Enter') { ev.preventDefault(); inspect(); }
   });
@@ -1931,11 +2074,13 @@ function videoSummary(data, onApply) {
   const videoUrl = safeUrl(data?.url) || youtubeWatchUrl(data);
   const channelUrl = safeUrl(data?.channel_url);
   const archiveUrl = safeUrl(c.archive_url);
+  const credits = [
+    ['Poet', c.poet],
+    ['Performer', c.performer ? [c.performer, data.performer_source ? ` (from ${data.performer_source})` : ''] : 'Uncredited · you can still save'],
+  ].filter(([, v]) => v);
   const rows = [
     ['Channel', data?.channel ? (channelUrl ? el('a', { href: channelUrl, target: '_blank', rel: 'noopener noreferrer', text: data.channel }) : data.channel) : null],
     ['Duration', data?.duration_label || (Number.isFinite(data?.duration_ms) ? fmtSeconds(data.duration_ms / 1000) : null)],
-    ['Poet', c.poet],
-    ['Performer', c.performer],
     ['Translator', c.translator],
     ['Location', c.location],
     ['Recorded', c.recorded_date],
@@ -1945,28 +2090,28 @@ function videoSummary(data, onApply) {
   return el('div', { class: 'yt-summary' },
     el('p', { class: 'yt-title' },
       videoUrl ? el('a', { href: videoUrl, target: '_blank', rel: 'noopener noreferrer', text: data?.title || videoUrl }) : (data?.title || 'Untitled video')),
-    el('dl', {}, rows.map(([k, v]) => [el('dt', { text: k }), el('dd', {}, v)])),
-    data?.description ? el('details', {},
-      el('summary', { text: 'Video description' }),
-      el('p', { class: 'yt-desc', text: data.description })) : null,
-    el('div', { class: 'form-actions' },
-      el('button', { type: 'button', class: 'btn', text: 'Apply video details to form', onclick: onApply })));
+    el('dl', {}, credits.map(([k, v]) => [el('dt', { text: k }), el('dd', {}, v)])),
+    el('details', { open: !data.segments?.length },
+      el('summary', { text: 'Video details & description' }),
+      el('dl', {}, rows.map(([k, v]) => [el('dt', { text: k }), el('dd', {}, v)])),
+      data.description ? el('p', { class: 'yt-desc', text: data.description }) : null,
+      el('button', { type: 'button', class: 'btn', text: 'Use video details in form', onclick: onApply })));
 }
 
 function revealForm(form) {
   const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
   form.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' });
-  const target = form.elements.namedItem('roman_lines');
+  const target = form.elements.namedItem('hindi_lines');
   if (target) setTimeout(() => target.focus({ preventScroll: true }), reduce ? 0 : 450);
 }
 
 async function renderCapture(main, { params } = {}) {
   const roman = el('textarea', {
     name: 'roman_lines', class: 'roman-input', rows: '2', spellcheck: 'false',
-    placeholder: 'ahl-e-dair-o-haram mein rahte hain…\none line per misra',
+    placeholder: 'Chadariya jheeni re jheeni…',
   });
-  const urdu = el('textarea', { name: 'urdu_lines', class: 'urdu-input', dir: 'rtl', lang: 'ur', rows: '2', placeholder: 'اردو متن (اختیاری)' });
-  const hindi = el('textarea', { name: 'hindi_lines', class: 'hindi-input', dir: 'ltr', lang: 'hi', rows: '2', placeholder: 'झीनी झीनी बीनी चदरिया… (वैकल्पिक)' });
+  const urdu = el('textarea', { name: 'urdu_lines', class: 'urdu-input', dir: 'rtl', lang: 'ur', rows: '2', placeholder: 'اہلِ دیر و حرم رہ گئے' });
+  const hindi = el('textarea', { name: 'hindi_lines', class: 'hindi-input', dir: 'ltr', lang: 'hi', rows: '2', placeholder: 'चदरिया झीनी रे झीनी…' });
   const motifsInput = el('input', { type: 'text', name: 'motifs', placeholder: 'dair-o-haram, fana, aaina' });
   const motifPicks = el('div', { class: 'motif-picks', 'aria-label': 'Pick existing motifs' });
   const errorP = el('p', { class: 'form-error', role: 'alert', hidden: true });
@@ -1974,9 +2119,10 @@ async function renderCapture(main, { params } = {}) {
 
   const form = el('form', { class: 'capture-form', autocomplete: 'off' },
     el('div', { class: 'page' },
-      field('Roman', roman, { help: 'One line per misra — line breaks become separate misre. Roman, Urdu or Devanagari: any one is enough.' }),
-      field('Urdu script', urdu),
-      field('Devanagari / Hindi (optional)', hindi, { help: 'For Kabir, Bulleh Shah and Bhakti–Sufi folk verse — one line per pankti.' }),
+      field('Devanagari', hindi, { help: 'Enter the verse in at least one script. Keep the original line breaks.' }),
+      field('Roman', roman),
+      field('English meaning (optional)', el('textarea', { name: 'literal', rows: '2' })),
+      field('Urdu script (optional)', urdu),
       el('div', { class: 'field-row' },
         field('Poet', el('input', { type: 'text', name: 'poet_name', list: 'poet-names', placeholder: 'e.g. Mirza Ghalib, Kabir' })),
         field('Recording performer', el('input', { type: 'text', name: 'recording_performer', placeholder: 'who sang it' }))),
@@ -1986,7 +2132,7 @@ async function renderCapture(main, { params } = {}) {
       field('Personal note', el('textarea', { name: 'personal_note', rows: '2', placeholder: 'What did you hear in it?' })),
 
       el('details', { class: 'capture-more' },
-        el('summary', { text: 'Scholarly & meaning details' }),
+        el('summary', { text: 'Sources, themes and interpretations' }),
         el('div', { class: 'group' },
           el('p', { class: 'group-title', text: 'Attribution & source' }),
           el('div', { class: 'field-row' },
@@ -1998,20 +2144,19 @@ async function renderCapture(main, { params } = {}) {
         el('div', { class: 'group' },
           el('p', { class: 'group-title', text: 'Work' }),
           el('div', { class: 'field-row' },
-            field('Work title', el('input', { type: 'text', name: 'work_title', placeholder: 'ghazal / nazm / pad title' })),
-            field('Radif', el('input', { type: 'text', name: 'radif', placeholder: 'e.g. hai / ہے' })))),
+            field('Work title', el('input', { type: 'text', name: 'work_title', placeholder: 'Title of the poem' })),
+            field('Refrain (radif)', el('input', { type: 'text', name: 'radif', placeholder: 'e.g. hai / ہے' })))),
         el('div', { class: 'group' },
           el('p', { class: 'group-title', text: 'Motifs' }),
           field('Motifs', motifsInput, { help: 'Comma-separated, or tap below.' }),
           motifPicks),
         el('div', { class: 'group' },
           el('p', { class: 'group-title', text: 'Meanings' }),
-          field('Literal', el('textarea', { name: 'literal', rows: '2' })),
-          field('Ishq-e-Haqiqi · Sufi', el('textarea', { name: 'haqiqi', rows: '2' })),
-          field('Ishq-e-Majazi · Romantic', el('textarea', { name: 'majazi', rows: '2' }))),
+          field('Spiritual love', el('textarea', { name: 'haqiqi', rows: '2' })),
+          field('Romantic love', el('textarea', { name: 'majazi', rows: '2' }))),
         el('div', { class: 'group' },
           el('p', { class: 'group-title', text: 'Recording role' }),
-          field('Role in this recording', selectOf('occurrence_role', [['', '— default (base) —'], ['base', 'base'], ['girah', 'girah'], ['stage_addition', 'stage addition']], '')))),
+          field('Role in this recording', selectOf('occurrence_role', [['', '— default (base) —'], ['base', 'base'], ['girah', 'Inserted verse'], ['repetition', 'Repetition'], ['improv', 'Improvisation']], '')))),
 
       el('div', { class: 'capture-submit' }, submitBtn,
         el('span', { class: 'hint', text: 'Ctrl/⌘ + Enter to save' })),
@@ -2030,9 +2175,9 @@ async function renderCapture(main, { params } = {}) {
     const urduLines = asLines(fd(data, 'urdu_lines'));
     const hindiLines = asLines(fd(data, 'hindi_lines'));
     if (!romanLines.length && !urduLines.length && !hindiLines.length) {
-      errorP.textContent = 'Write the verse first — in Roman, Urdu script or Devanagari.';
+      errorP.textContent = 'Write the verse first — in Devanagari, Roman or Urdu script.';
       errorP.hidden = false;
-      roman.focus();
+      hindi.focus();
       return;
     }
     const ts = fd(data, 'timestamp');
@@ -2056,6 +2201,7 @@ async function renderCapture(main, { params } = {}) {
       motifs: [...new Set(motifs)],
       recording_performer: fd(data, 'recording_performer'),
       recording_url: fd(data, 'recording_url'),
+      recording_title: inspector.current()?.url === fd(data, 'recording_url') ? inspector.current().title : null,
       timestamp: ts,
       occurrence_role: fd(data, 'occurrence_role'),
     });
@@ -2067,8 +2213,8 @@ async function renderCapture(main, { params } = {}) {
       const verse = await api('/capture', { method: 'POST', body });
       cache.motifs = null; cache.poets = null;
       toast('Kept in your Bayāz.');
-      if (verse?.id !== undefined) go(`#/verse/${encodeURIComponent(verse.id)}`);
-      else { form.reset(); roman.focus(); }
+      if (verse?.id !== undefined) go(`#/verse/${encodeURIComponent(verse.id)}${body.recording_title ? '?authors=1' : ''}`);
+      else { form.reset(); hindi.focus(); }
     } catch (err) {
       errorP.textContent = err.message;
       errorP.hidden = false;
@@ -2089,12 +2235,12 @@ async function renderCapture(main, { params } = {}) {
     form);
 
   if (ytUrl && safeUrl(ytUrl)) inspector.inspect();
-  else roman.focus();
+  else hindi.focus();
 
   loadMotifs().then((motifs) => motifs.forEach((m) => {
     const slug = m.slug || m.label;
     motifPicks.append(el('button', {
-      type: 'button', class: 'chip', text: `#${slug}`,
+      type: 'button', class: 'chip', text: `#${motifLabel(m)}`,
       onclick: (ev) => {
         const current = motifsInput.value.split(',').map((s) => s.trim().replace(/^#/, '')).filter(Boolean);
         const has = current.includes(slug);
@@ -2126,6 +2272,14 @@ function initChrome() {
     const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
     applyTheme(next);
     store.set('bayaz.theme', next);
+  });
+
+  const toggle = document.getElementById('urdu-toggle');
+  toggle.setAttribute('aria-pressed', String(document.documentElement.classList.contains('show-urdu')));
+  toggle.addEventListener('click', () => {
+    const visible = document.documentElement.classList.toggle('show-urdu');
+    toggle.setAttribute('aria-pressed', String(visible));
+    store.set('bayaz.urdu', visible ? 'visible' : 'hidden');
   });
 
   // Export links honour a configured API base.

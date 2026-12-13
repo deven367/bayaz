@@ -127,6 +127,8 @@ def test_inspect_video_downloads_only_manual_selected_vtt():
     assert result["channel"] == "ajab shahar - kabir project"
     assert (result["duration_ms"], result["duration_label"]) == (730000, "12:10")
     assert result["credits"]["performer"] == "Mukhtiyar Ali"
+    assert result["performer_source"] == "description"
+    assert result["subtitle_groups"][0]["starts_ms"] == [64492]
     assert result["subtitle_languages"] == ["hi", "en"]
     assert result["segments"][0] == {
         "start_ms": 64492, "end_ms": 73500, "timestamp_label": "1:04",
@@ -286,12 +288,15 @@ def test_seed_upgrades_12_verses_and_migrates_existing_search(tmp_path, monkeypa
         old.execute("INSERT INTO bookmark (id, occurrence_id, anchor_ms, note) VALUES ('kept', ?, 0, 'keep this')",
                     (before["occurrence_id"],))
         reading_id = repo.get_verse(old, seed.seed_verse_id(2))["preferred_reading_id"]
+        old.execute("DELETE FROM reading_line WHERE script = 'hi'")  # Legacy seeds had no transliterations.
         old.execute("INSERT INTO reading_line VALUES (?, 1, 'hi', 'क़लम')", (reading_id,))
     with database(path) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 5
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 6
         assert search(conn, "der haram")["items"][0]["verse"]["id"] == seed.seed_verse_id(1)
         assert search(conn, "क़लम")["items"][0]["verse"]["id"] == seed.seed_verse_id(2)
         assert seed.load_seed(conn) == 3
+        assert repo.get_summary(conn, seed.seed_verse_id(2))["hindi_lines"] == ["क़लम"]
+        assert search(conn, "दीवाने कम")["items"][0]["verse"]["id"] == seed.seed_verse_id(1)
         assert repo.stats(conn)["verses"] == 15
         assert {channel["name"] for channel in repo.list_channels(conn)} == {
             "The Dream Journey", "ajab shahar - kabir project",
@@ -330,3 +335,89 @@ def test_jsonl_roundtrip_keeps_hindi_and_cached_channel_videos(seeded):
         assert repo.get_channel(restored, channel["id"])["cached_video_count"] == 1
         assert export_jsonl(restored) == portable
         assert "चदरिया झीनी रे झीनी" in export_markdown(restored)
+
+
+@pytest.mark.parametrize(("info", "performer", "source"), [
+    ({"title": "'Mann Laago Raam Fakiri Ma' sings Padma Ram"}, "Padma Ram", "title"),
+    ({"title": "'Maula Maula' & 'Bhala Hua' by Farid Ayaz & Abu Mohammed"}, "Farid Ayaz & Abu Mohammed", "title"),
+    ({"title": "'Jauban Dhan' sing Mahesha Ram & Bhage Khan (2009)"}, "Mahesha Ram & Bhage Khan", "title"),
+    ({"title": "Song | Poet | Fareed Ayaz & Abu Muhammad Qawwal"}, "Fareed Ayaz & Abu Muhammad Qawwal", "title"),
+    ({"title": "Ghazal - Ustad Ameer Ali Khan - DJ2016"}, "Ustad Ameer Ali Khan", "title"),
+    ({"title": "Song by Singer @channel | Official Video"}, "Singer", "title"),
+    ({"title": "Song by A", "artists": ["B", "C"]}, "B & C", "artist metadata"),
+    ({"artist": "A", "description": "Singer – Mukhtiyar Ali\nPoet: Kabir"}, "Mukhtiyar Ali", "description"),
+    ({"channel": "Padma Ram - Topic"}, "Padma Ram", "artist channel"),
+    ({"description": "Sung by Padma Ram"}, "Padma Ram", "description"),
+    ({"description": "स्वर: कबीर मंडली"}, "कबीर मंडली", "description"),
+    ({"title": "Poetry by Kabir", "channel": "The Dream Journey", "uploader": "Archive"}, None, None),
+])
+def test_video_performer_sources(info, performer, source):
+    credits, detected = youtube.video_credits(info)
+    assert (credits["performer"], detected) == (performer, source)
+
+
+def test_group_subtitles_keeps_variants_order_and_aligned_text():
+    def cue(i, hi=None, ur=None, en=None):
+        return {"start_ms": i * 10000, "end_ms": i * 10000 + 2000, "timestamp_label": f"0:{i}0",
+                "hi": hi, "ur": ur, "en": en}
+
+    segments = [
+        cue(0, "कबीरा इस संसार में..."),
+        cue(1, "कबीरा इस संसार में तो भाँति भाँति के लोग।"),
+        cue(2, "सबसे हिल मिल चालिए", en="Be kind"),
+        cue(3, "कबीरा इस संसार में, तो भाँति भाँति के लोग", en="In this world"),
+        cue(4, "सबसे मिल कर चालिए", en="Be kind"),
+        cue(5, ur="دیر و حرم"),
+        cue(6, ur="دَیر و حرم۔"),
+        cue(7, "क़लम"),
+        cue(8, "कलम"),
+    ]
+    groups = youtube.group_subtitles(segments)
+    assert [g["indices"] for g in groups] == [[0, 1, 3], [2], [4], [5, 6], [7], [8]]
+    assert groups[0]["starts_ms"] == [0, 30000]
+    assert groups[0]["hi"] == segments[1]["hi"]
+    assert groups[0]["en"] == "In this world"
+    assert groups[0]["start_ms"] == 0
+    assert segments[1]["en"] is None
+    assert youtube.parse_vtt("00:01.000 --> 00:02.000\n&lt;i&gt;कबीर&lt;/i&gt;")[0]["text"] == "कबीर"
+
+
+def test_add_youtube_selection_is_atomic_and_repeatable(client):
+    item = {"url": "https://youtu.be/test?t=60", "title": "A ghazal", "hindi_lines": ["एक।", "दो"],
+            "starts_ms": [123456, 60492, 60492], "literal": "One, two", "poet": "Kabir"}
+    path = "/api/youtube/add"
+    for invalid in ({"url": "https://example.org"}, {"starts_ms": []}, {"starts_ms": [-1]}, {"hindi_lines": []}):
+        assert client.post(path, json=item | invalid).status_code == 422
+    assert client.get("/api/dashboard").json()["overview"]["verses"] == 0
+    saved = client.post(path, json=item).json()
+    assert saved["created"]
+    stats = client.get("/api/dashboard").json()["overview"]
+    assert (stats["performers"], stats["stored_videos"], stats["occurrences"]) == (0, 1, 2)
+    detail_url = f"/api/verses/{saved['id']}"
+    verse = client.get(detail_url).json()
+    assert verse["recordings"][0]["performer"] == "Unknown performer"
+    assert verse["readings"][0]["kind"] == "performed"
+    assert verse["readings"][0]["source_label"] == "A ghazal"
+    assert verse["interpretations"][0]["body"] == "One, two"
+    assert verse["claims"][0]["status"] == "suggested"
+    assert verse["claims"][0]["evidence"][0]["url"] == youtube.WATCH_URL + "test"
+    assert client.get("/api/search", params={"q": "एक"}).json()["items"][0]["verse"]["id"] == saved["id"]
+    retry = item | {"url": youtube.WATCH_URL + "test", "hindi_lines": ["एक", "दो"], "performer": "Padma Ram"}
+    assert client.post(path, json=retry).json() == {"id": saved["id"], "created": False}
+    verse = client.get(detail_url).json()
+    assert [(r["title"], r["performer"], r["start_ms"], r["role"]) for r in verse["recordings"]] == [
+        ("A ghazal", "Padma Ram", 60492, "base"), ("A ghazal", "Padma Ram", 123456, "repetition")]
+    assert client.post(path, json=item | {"hindi_lines": ["दूसरा"]}).json()["created"]
+    assert client.post(path, json=item | {"url": "https://youtu.be/other"}).json()["created"]
+    stats = client.get("/api/dashboard").json()["overview"]
+    assert (stats["verses"], stats["performers"], stats["stored_videos"]) == (3, 1, 2)
+
+
+def test_manual_youtube_draft_allows_missing_performer_only_for_video(client):
+    draft = {"recording_title": "Live", "urdu_lines": ["کبیر"], "timestamp": "0:00.023"}
+    for url in ("https://example.org", "https://youtube.com/@channel"):
+        assert client.post("/api/capture", json=draft | {"recording_url": url}).status_code == 422
+    response = client.post("/api/capture", json=draft | {"recording_url": "https://youtu.be/abc"})
+    assert response.status_code == 201
+    recording = response.json()["recordings"][0]
+    assert (recording["performer"], recording["title"], recording["start_ms"]) == ("Unknown performer", "Live", 23)

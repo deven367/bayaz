@@ -128,7 +128,7 @@ a:hover { text-decoration-thickness: 2px; }
   overflow-wrap: anywhere;
 }
 
-html.roman-hidden .roman-toggleable { display: none; }
+html:not(.show-urdu) .optional-urdu { display: none; }
 
 /* ---------- Masthead ----------------------------------------------------- */
 
@@ -154,7 +154,7 @@ html.roman-hidden .roman-toggleable { display: none; }
   display: inline-flex; align-items: baseline; gap: 10px;
   color: var(--ink); text-decoration: none;
 }
-.brand-ur { font-family: var(--font-urdu); font-size: 24px; line-height: 1.6; }
+.brand-hi { font-family: var(--font-hindi); font-size: 24px; line-height: 1.6; }
 .brand-en { font-family: var(--font-serif); font-size: 1.05rem; letter-spacing: 0.04em; color: var(--muted); }
 
 .primary-nav {
@@ -289,11 +289,11 @@ main {
 .couplet .urdu-block { margin: 0 auto; padding: 4px 0; }
 .couplet .misra { display: block; }
 .couplet .roman-block { margin: 10px auto 0; max-width: 34em; }
-.couplet .roman { display: block; margin: 0; }
-.couplet.compact .urdu { font-size: calc(var(--urdu-size) * 0.85); }
-.couplet .hindi-block { margin: 0 auto; padding: 2px 0; max-width: 34em; }
-.couplet .hindi-block.primary { font-size: clamp(22px, 3vw, 27px); line-height: 1.95; }
-.couplet .urdu-block + .hindi-block { margin-top: 8px; padding-top: 10px; border-top: 1px dotted var(--rule); color: var(--ink-soft); }
+.couplet .roman-block:first-child { color: var(--ink); font-size: clamp(20px, 3vw, 26px); }
+.couplet .hindi-block { margin: 0 auto; padding: 2px 0; max-width: 34em; font-size: clamp(23px, 3vw, 29px); }
+.couplet .optional-urdu { margin-top: 8px; border-top: 1px dotted var(--rule); color: var(--ink-soft); }
+.literal-meaning { margin: 20px auto; max-width: 36em; text-align: center; }
+.summary-meaning { margin: 4px 0; line-height: 1.5; color: var(--ink-soft); }
 
 .couplet-empty { color: var(--muted); font-style: italic; text-align: center; }
 
@@ -375,14 +375,14 @@ mark.diff {
 /* Lughat pills */
 .pills { display: flex; flex-wrap: wrap; gap: 8px; }
 .pill {
-  display: inline-flex; align-items: baseline; gap: 8px;
+  display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 8px;
   font-family: var(--font-serif); font-size: 0.95rem; color: var(--ink);
   background: var(--paper-sunk); border: 1px solid var(--rule);
   border-radius: 999px; padding: 2px 14px; cursor: pointer; line-height: 2;
 }
 .pill:hover { border-color: var(--rule-strong); }
 .pill[aria-expanded="true"], .pill[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); }
-.pill .pill-ur { font-family: var(--font-urdu); font-size: 1.05rem; line-height: 2.1; }
+.pill .hindi, .pill .urdu { font-size: 1.05rem; line-height: 2.1; }
 .pill .pill-count { font-family: var(--font-mono); font-size: 0.7rem; color: var(--muted); }
 
 .gloss {
@@ -525,7 +525,7 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
 .verse-item .urdu { font-size: clamp(22px, 1.4vw + 16px, 25px); line-height: 2.1; text-align: right; }
 .verse-item .roman { font-size: 1rem; display: block; }
 .verse-item .hindi { display: block; font-size: clamp(19px, 2.4vw, 22px); line-height: 1.8; }
-.verse-item .urdu + .hindi { font-size: 1.05rem; color: var(--ink-soft); }
+.verse-item .optional-urdu { font-size: 1.05rem; color: var(--ink-soft); }
 .verse-item .item-meta {
   display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center;
   margin-top: 6px; font-family: var(--font-sans); font-size: 0.78rem; color: var(--muted);
@@ -542,6 +542,15 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
 .motif-tags a:hover { color: var(--accent); }
 
 .claim-list, .reading-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.author-finder { margin: 12px 0 18px; padding: 8px 12px; border-block: 1px solid var(--rule); }
+.author-finder summary { cursor: pointer; color: var(--accent); font: 0.9rem var(--font-sans); }
+.author-finder .field-help { display: block; margin: 8px 0; }
+.author-finder .claim { min-width: 0; overflow-wrap: anywhere; }
+.author-finder .claim-list { max-height: 22rem; overflow-y: auto; }
+.author-finder .btn { font-size: 0.82rem; padding: 5px 10px; }
+.author-finder .btn:disabled { cursor: default; }
+.author-search { margin: 12px 0 6px; }
+.author-search select { text-overflow: ellipsis; }
 .claim {
   padding: 12px 16px; border: 1px solid var(--rule); border-radius: var(--radius); background: var(--paper);
 }
@@ -562,7 +571,7 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
 }
 .lughat-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; }
 .lughat-head .urdu { font-size: 28px; line-height: 2; }
-.lughat-head .headword-roman { font-size: 1.15rem; font-style: italic; }
+.lughat-head .roman { font-size: 1.15rem; font-style: italic; }
 .lughat-head .hindi { font-size: 22px; line-height: 1.8; }
 .lughat-entry .gloss-line { margin: 4px 0 0; }
 .lughat-entry .resonance { margin: 6px 0 0; color: var(--ink-soft); font-style: italic; }
@@ -636,6 +645,9 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
 .sub-picker .sub-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin-bottom: 8px; }
 .sub-picker .sub-tools input[type="search"] { flex: 1; min-width: 200px; padding: 7px 12px; font-size: 0.95rem; }
 .sub-picker .sub-count { font-family: var(--font-mono); font-size: 0.74rem; color: var(--muted); }
+.sub-picker .sub-raw { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; cursor: pointer; }
+.sub-raw input { accent-color: var(--accent); }
+.sub-picker .btn:disabled { cursor: default; }
 .sub-list {
   list-style: none; margin: 0; padding: 4px; max-height: 380px; overflow-y: auto;
   background: var(--paper-raised); border: 1px solid var(--rule); border-radius: var(--radius);
@@ -651,10 +663,11 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
 .sub-row:has(input:checked) { background: var(--accent-soft); box-shadow: inset 2px 0 0 var(--accent); }
 .sub-row input[type="checkbox"] { margin-top: 0.5em; accent-color: var(--accent); }
 .sub-row .ts { font-family: var(--font-mono); font-size: 0.78rem; color: var(--accent); padding-top: 0.45em; }
+.sub-row .ts small { display: block; color: var(--muted); }
 .sub-row .sub-text { display: grid; gap: 0; min-width: 0; }
 .sub-row .hindi { font-size: 19px; line-height: 1.75; }
 .sub-row .urdu { font-size: 21px; line-height: 2; text-align: right; }
-.sub-row .sub-en { font-family: var(--font-serif); font-style: italic; font-size: 0.92rem; color: var(--ink-soft); line-height: 1.5; }
+.sub-row .sub-en { font-family: var(--font-serif); color: var(--ink); line-height: 1.5; }
 .sub-picker .form-actions { margin-top: 10px; }
 
 /* ---------- Channels ---------------------------------------------------- */
@@ -854,6 +867,6 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
 }
 
 @media print {
-  .masthead, .colophon, .toast, .inline-form, .absorb-actions, .reading-bar .switch, .page-foot, .yt-strip, [data-sync] { display: none !important; }
+  .masthead, .colophon, .toast, .inline-form, .absorb-actions, .page-foot, .yt-strip, [data-sync] { display: none !important; }
   .page { box-shadow: none; border: 0; }
 }
