@@ -299,9 +299,16 @@ def create_app(db_path: str | Path | None = None, static_dir: str | Path | None 
         with atomic(conn, write=False):
             return repo.dashboard_stats(conn)
 
+    class RevalidatingStaticFiles(StaticFiles):
+        async def get_response(self, path: str, scope):
+            response = await super().get_response(path, scope)
+            if response.status_code in (200, 304) and (path in ("", ".") or path.endswith((".html", ".js", ".css"))):
+                response.headers["Cache-Control"] = "no-cache"
+            return response
+
     directory = Path(static_dir) if static_dir is not None else web_dir()
     if directory.is_dir():
-        api.mount("/", StaticFiles(directory=directory, html=True), name="web")
+        api.mount("/", RevalidatingStaticFiles(directory=directory, html=True), name="web")
     else:
         @api.get("/", include_in_schema=False)
         def health():
