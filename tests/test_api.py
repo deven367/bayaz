@@ -4,16 +4,22 @@ import pytest
 from bayaz.app import create_app
 from bayaz.db import database
 from bayaz.seed import FANA, load_seed, seed_verse_id
+from conftest import SEED_VERSES
 
 DATE = "2026-12-07"
 DETAIL_FIELDS = {
-    "id", "kind", "preferred_reading_id", "work", "position", "role", "dil_count",
-    "last_visited_at", "readings", "claims", "interpretations", "motifs", "lexemes",
-    "recordings", "work_siblings",
+    "id", "kind", "language", "completeness", "preferred_reading_id", "work", "position", "role", "poet",
+    "dil_count", "last_visited_at", "readings", "claims", "interpretations", "motifs", "lexemes",
+    "lexeme_spans", "recordings", "work_siblings",
 }
 SUMMARY_FIELDS = {
-    "id", "kind", "roman_lines", "urdu_lines", "hindi_lines", "literal", "poet_name", "attribution_status",
-    "work_title", "role", "radif", "motifs", "dil_count", "has_variants", "recording_count",
+    "id", "kind", "language", "completeness", "roman_lines", "urdu_lines", "hindi_lines", "lines", "literal",
+    "poet_id", "poet_name", "attribution_status", "work_id", "work_title", "position", "role", "radif", "motifs",
+    "dil_count", "has_variants", "recording_count",
+}
+TODAY_FIELDS = {
+    "date", "verse", "reason", "pool", "work_id", "work_title", "recording_id", "recording_title",
+    "occurrence_id", "start_ms",
 }
 
 
@@ -28,7 +34,7 @@ def client(tmp_path):
 
 def test_today_endpoints_and_empty_library(client, tmp_path):
     first = client.get("/api/today", params={"date": DATE}).json()
-    assert set(first) == {"date", "verse", "reason", "pool"}
+    assert set(first) == TODAY_FIELDS
     assert first["date"] == DATE
     assert set(first["verse"]) == DETAIL_FIELDS
     assert client.get("/api/today", params={"date": DATE}).json() == first
@@ -44,22 +50,30 @@ def test_today_endpoints_and_empty_library(client, tmp_path):
 
 def test_verse_listing_search_and_detail(client):
     page = client.get("/api/verses", params={"limit": 1, "offset": 1}).json()
-    assert page["total"] == 15
+    assert page["total"] == SEED_VERSES
     assert len(page["items"]) == 1
     assert set(page["items"][0]) == SUMMARY_FIELDS
     assert page["items"][0]["id"] == seed_verse_id(2)
 
     matla = client.get(f"/api/verses/{seed_verse_id(1)}").json()
     assert set(matla) == DETAIL_FIELDS
-    assert set(matla["work"]) == {"id", "title", "form", "radif", "qafiya_family"}
+    assert set(matla["work"]) == {
+        "id", "title", "form", "language", "radif", "qafiya_family", "behr", "story", "source_url",
+    }
     assert set(matla["readings"][0]) == {"id", "kind", "source_label", "lines"}
     assert set(matla["readings"][0]["lines"][0]) == {"line_no", "script", "text"}
     assert set(matla["claims"][0]) == {"id", "relation", "person_name", "status", "rationale", "evidence"}
     assert set(matla["claims"][0]["evidence"][0]) == {"source_title", "url", "stance", "locator"}
-    assert set(matla["work_siblings"][0]) == {"id", "position", "role", "hindi_first_line", "roman_first_line", "urdu_first_line"}
+    assert set(matla["work_siblings"][0]) == {
+        "id", "position", "role", "language", "completeness", "hindi_first_line", "roman_first_line",
+        "urdu_first_line", "lines", "recording_count",
+    }
     assert set(matla["recordings"][0]) == {
-        "occurrence_id", "recording_id", "performer", "title", "url",
-        "role", "start_ms", "end_ms", "timestamp_label",
+        "occurrence_id", "recording_id", "performance_id", "verse_id", "reading_id", "reading_kind", "performer",
+        "performer_id", "title", "recording_title", "url", "provider", "external_id", "duration_ms",
+        "performance_title", "date", "venue", "performance_notes", "seq", "role", "start_ms", "end_ms", "note",
+        "bayaan", "bayaan_ms", "movement", "sung_lines", "callback_work_id", "callback_work_title",
+        "timestamp_label", "bayaan_label",
     }
     assert [sibling["position"] for sibling in matla["work_siblings"]] == list(range(2, 10))
 
@@ -143,7 +157,7 @@ def test_directories_exports_stats_and_validation(client):
     assert lexeme["verses"][0]["hindi_first_line"]
     assert set(lexeme["verses"][0]) == {"id", "hindi_first_line", "roman_first_line", "urdu_first_line", "poet_name"}
 
-    assert client.get("/api/stats").json()["verses"] == 15
+    assert client.get("/api/stats").json()["verses"] == SEED_VERSES
     jsonl = client.get("/api/export/jsonl")
     assert jsonl.headers["content-type"].startswith("application/x-ndjson")
     assert '"version": 1' in jsonl.text
@@ -155,7 +169,7 @@ def test_directories_exports_stats_and_validation(client):
     assert client.post("/api/capture", json={"roman_lines": ["   "]}).status_code == 422
     assert client.post("/api/capture", json={"roman_lines": ["x"], "motifs": ["###"]}).status_code == 422
     assert client.post("/api/verses/missing/dil").status_code == 404
-    assert client.get("/api/stats").json()["verses"] == 15
+    assert client.get("/api/stats").json()["verses"] == SEED_VERSES
 
 
 def test_static_web_mount_does_not_shadow_api(tmp_path):

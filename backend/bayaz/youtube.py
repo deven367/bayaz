@@ -20,14 +20,18 @@ CUE_TIMING = re.compile(rf"^({CUE_TIME})[ \t]+-->[ \t]+({CUE_TIME})(?:[ \t]+.*)?
 CREDITS = {
     "poet": ("Poet", "Poetry by", "Lyrics by", "Lyricist", "शायर", "कवि", "شاعر"),
     "performer": (
-        "Recital", "Vocals & Harmonium", "Vocals", "Lead Vocalist", "Vocalist", "Singer",
+        "Recital", "Lead Vocals & Harmonium", "Lead Vocals", "Vocals & Harmonium", "Vocals", "Lead Vocalist",
+        "Vocalist", "Singer",
         "Singers", "Sung by", "Performed by", "Performer", "Qawwal", "Qawwals", "Artist", "Artist(s)",
         "Artists", "गायक", "गायिका", "स्वर", "گلوکار", "قوال",
     ),
-    "translator": ("Translation",),
-    "location": ("Shot on Location at", "Place of Recording", "Shot on Location in"),
-    "recorded_date": ("Date",),
+    "translator": ("Translation", "Song Translation"),
+    "location": ("Shot on Location at", "Place of Recording", "Shot on Location in", "Place"),
+    "recorded_date": ("Date of Recording", "Date"),
 }
+# A region subtag such as en-IN or ur-PK; script variants such as hi-Latn are transliterations.
+REGIONAL_TAG = re.compile(r"(?i)^([a-z]{2,3})[-_](?:[a-z]{2}|[0-9]{3})$")
+SOUTH_ASIAN_REGIONS = frozenset({"IN", "PK"})
 Runner = Callable[[list[str]], str]
 
 
@@ -111,7 +115,7 @@ def parse_description_credits(description: str) -> dict:
     credits = dict.fromkeys(CREDITS)
     for field, labels in CREDITS.items():
         for label in labels:
-            separator = r"[ \t]*[:：–—-][ \t]*"
+            separator = r"[ \t]*[:：][ \t]*" if label == "Place" else r"[ \t]*[:：–—-][ \t]*"
             if label.startswith("Shot on Location") or label.endswith(" by"):
                 separator = rf"(?:{separator}|[ \t]+)"
             match = re.search(rf"^[ \t]*{re.escape(label)}{separator}([^\n\r]+)", description, re.I | re.M)
@@ -174,6 +178,27 @@ def video_credits(info: dict) -> tuple[dict, str | None]:
             credits["performer"] = name
             return credits, source
     return credits, None
+
+
+def subtitle_tracks(subtitles: dict) -> dict[str, str]:
+    """Map each wanted base language to the manual WebVTT track to download.
+
+    An exact tag (en) wins; otherwise a regional variant (en-IN, en-GB, en-US) stands in for it.
+    """
+    available = sorted(
+        tag for tag, tracks in subtitles.items()
+        if isinstance(tag, str) and any(track.get("ext", "vtt") == "vtt" for track in tracks or ())
+    )
+    chosen = {}
+    for lang in LANGUAGES:
+        if lang in available:
+            chosen[lang] = lang
+            continue
+        regional = [tag for tag in available if (match := REGIONAL_TAG.match(tag)) and match[1].lower() == lang]
+        if regional:
+            # South Asian regional tracks are usually the archive's own subtitles.
+            chosen[lang] = min(regional, key=lambda tag: (tag[-2:].upper() not in SOUTH_ASIAN_REGIONS, tag))
+    return chosen
 
 
 def cue_ms(value: str) -> int:
@@ -296,22 +321,20 @@ def inspect_video(url: str, *, runner: Runner | None = None) -> dict:
     video_id = info.get("id")
     if not isinstance(video_id, str) or not VIDEO_ID.fullmatch(video_id):
         raise YouTubeError("yt-dlp did not return a YouTube video ID.")
-    subtitles = info.get("subtitles") or {}
-    languages = [
-        lang for lang in LANGUAGES
-        if any(track.get("ext", "vtt") == "vtt" for track in subtitles.get(lang, ()))
-    ]
+    selected = subtitle_tracks(info.get("subtitles") or {})
+    languages = list(selected)
     tracks = {}
     if languages:
         try:
             with TemporaryDirectory(prefix="bayaz-subtitles-") as directory:
                 output = Path(directory) / "subtitle"
                 runner([
-                    *args, "--write-subs", "--no-write-auto-subs", "--sub-langs", ",".join(languages),
+                    *args, "--write-subs", "--no-write-auto-subs", "--sub-langs", ",".join(selected.values()),
                     "--sub-format", "vtt", "--output", f"{output}.%(ext)s", canonical_url,
                 ])
-                for lang in languages:
-                    tracks[lang] = parse_vtt(output.with_suffix(f".{lang}.vtt").read_text(encoding="utf-8-sig"))
+                for lang, tag in selected.items():
+                    path = output.with_name(f"{output.name}.{tag}.vtt")
+                    tracks[lang] = parse_vtt(path.read_text(encoding="utf-8-sig"))
         except (OSError, UnicodeError) as error:
             raise YouTubeError(f"Could not read the WebVTT subtitles from yt-dlp: {error}") from error
     description = info.get("description") or ""

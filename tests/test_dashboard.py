@@ -41,7 +41,7 @@ def test_migration_005_upgrades_existing_database_and_imports_old_jsonl(tmp_path
         entries = [{"table": table, "row": dict(old.execute(f"SELECT * FROM {table}").fetchone())}
                    for table in ("channel", "channel_video")]
     with database(path) as migrated, database(":memory:") as restored:
-        assert migrated.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert migrated.execute("PRAGMA user_version").fetchone()[0] == 7
         assert import_jsonl(restored, map(json.dumps, [{"format": "bayaz", "version": 1}, *entries])) == {
             "channel": 1, "channel_video": 1,
         }

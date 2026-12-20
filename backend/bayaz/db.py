@@ -5,7 +5,7 @@ import sqlite3
 from time import monotonic, sleep
 
 from .config import db_path
-from .search.index import rebuild
+from .search.index import annotate_all, rebuild
 
 MIGRATIONS = Path(__file__).with_name("migrations")
 LOCK_TIMEOUT = 15
@@ -78,6 +78,9 @@ def migrate(conn: sqlite3.Connection) -> None:
             if statement.strip():
                 raise RuntimeError(f"Incomplete SQL statement in {path.name}")
             conn.execute(f"PRAGMA user_version = {version}")
+        if current < 7 <= latest:
+            # Devanagari headwords now produce inline spans as well as Roman and Urdu ones.
+            annotate_all(conn)
         if current < 4 <= latest:
             rebuild(conn)
 

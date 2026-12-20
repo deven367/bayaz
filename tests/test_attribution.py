@@ -21,7 +21,11 @@ def test_seed_preserves_accepted_disputed_and_performed_readings(seeded):
     assert repo.get_summary(seeded, verse["id"])["poet_name"] == FANA
     assert repo.get_verse(seeded, seed_verse_id(8))["claims"][0]["status"] == "traditional"
     assert load_seed(seeded) == 0
-    assert repo.stats(seeded) == {"verses": 15, "works": 1, "poets": 6, "motifs": 8, "lexemes": 15, "recordings": 5}
+    # The starter collection (15 verses, 1 work, 6 poets, 8 motifs, 15 lexemes, 5 recordings) plus the
+    # Ybayv7RvCXg mehfil: 22 verses, 2 works, 4 new poets, 7 new motifs, 9 lexemes and 1 recording.
+    assert repo.stats(seeded) == {
+        "verses": 37, "works": 3, "poets": 10, "motifs": 15, "lexemes": 24, "recordings": 6,
+    }
 
 
 @pytest.mark.parametrize("value", [
