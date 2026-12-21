@@ -1168,11 +1168,12 @@ function marginBlock(verse) {
 
   const drawEarlier = () => {
     const notes = personal();
-    earlier.replaceChildren(notes.length ? el('details', { class: 'earlier-notes' },
+    if (!notes.length) { earlier.replaceChildren(); return; }
+    earlier.replaceChildren(el('details', { class: 'earlier-notes' },
       el('summary', { text: `${notes.length} earlier ${notes.length === 1 ? 'note' : 'notes'}` }),
       el('ul', { class: 'note-list' }, notes.map((n) => el('li', {},
         n.created_at ? el('span', { class: 'note-date', text: fmtDate(n.created_at) }) : null,
-        el('p', { class: 'prose', text: n.body }))))) : null);
+        el('p', { class: 'prose', text: n.body }))))));
   };
 
   const form = el('form', { class: 'margin-form' }, input, saveBtn);
@@ -1764,7 +1765,8 @@ function mountMehfil(main, rec, { selectOcc = null, selectVerse = null, explicit
     groupNodes.forEach((g) => { g.node.hidden = !g.keys.some((k) => visible.includes(k)); });
     const anchor = anchors.find((a) => a.id === mode);
     anchorLink.hidden = !anchor;
-    anchorLink.replaceChildren(anchor ? el('a', { href: `#/work/${encodeURIComponent(anchor.id)}` }, `Read “${anchor.title}” as a whole poem →`) : '');
+    if (anchor) anchorLink.replaceChildren(el('a', { href: `#/work/${encodeURIComponent(anchor.id)}` }, `Read “${anchor.title}” as a whole poem →`));
+    else anchorLink.replaceChildren();
     reader.setOrder(visible);
   };
 
@@ -1817,24 +1819,50 @@ function mehfilPlayer(rec, occs, vclass, onPick) {
   const duration = rec.duration_ms || Math.max(1, ...timed.map((o) => o.end_ms || o.start_ms || 0));
   const youtubeId = rec.provider === 'youtube' && rec.external_id ? String(rec.external_id) : null;
   let current = null;
+  let playingOcc = null;
   let frame = null;
   let showVideo = true;
+  let paused = false;
+
+  function sendYouTube(func) {
+    try {
+      frame?.contentWindow?.postMessage(JSON.stringify({ event: 'command', func, args: [] }), 'https://www.youtube-nocookie.com');
+    } catch { /* ignore cross-origin postMessage errors */ }
+  }
 
   const tsText = el('span', { class: 'mono', text: '0:00' });
   const playBtn = el('button', { type: 'button', class: 'btn primary play-btn', onclick: () => current && play(current) }, '▶ Listen at ', tsText);
+  const pauseBtn = el('button', {
+    type: 'button', class: 'btn primary small', hidden: true, text: '⏸ Pause',
+    title: 'Pause or resume without losing your place',
+    onclick: () => {
+      if (!frame) return;
+      paused = !paused;
+      sendYouTube(paused ? 'pauseVideo' : 'playVideo');
+      syncFrame();
+    },
+  });
   const label = el('span', { class: 'player-label' });
   const videoBtn = el('button', {
-    type: 'button', class: 'btn ghost small', 'aria-pressed': 'false', hidden: !youtubeId, text: 'Video',
-    title: 'Show or hide the compact video player',
+    type: 'button', class: 'btn ghost small', 'aria-pressed': 'false', hidden: true, text: '▾ Collapse',
+    title: 'Collapse video while keeping audio playing in the background',
     onclick: () => {
-      if (!frame) { showVideo = true; if (current) play(current); return; }
+      if (!frame) return;
       showVideo = !showVideo;
       syncFrame();
     },
   });
   const stopBtn = el('button', { type: 'button', class: 'btn ghost small', hidden: true, text: '■ Stop', onclick: () => stop() });
-  const external = el('a', { class: 'small-link', target: '_blank', rel: 'noopener noreferrer', text: youtubeId ? 'Open on YouTube ↗' : 'Open recording ↗' });
-  const frameWrap = el('div', { class: 'player-frame', hidden: true });
+  const external = el('a', { class: 'small-link', target: '_blank', rel: 'noopener noreferrer', text: youtubeId ? 'YouTube ↗' : 'Open recording ↗' });
+  const frameTitle = el('span', { class: 'player-frame-title', text: 'Now playing' });
+  const collapseTopBtn = el('button', {
+    type: 'button', class: 'btn ghost small', text: '▾ Collapse (keep playing)',
+    title: 'Collapse video and keep listening in the background',
+    onclick: () => { showVideo = false; syncFrame(); },
+  });
+  const frameBar = el('div', { class: 'player-frame-bar' }, frameTitle, collapseTopBtn);
+  const frameStage = el('div', { class: 'player-frame-stage' });
+  const frameWrap = el('div', { class: 'player-frame', hidden: true }, frameBar, frameStage);
   const timeline = el('div', { class: 'timeline', role: 'group', 'aria-label': 'Performance timeline — jump to a verse' });
   const segs = new Map();
   timed.forEach((o) => {
@@ -1855,15 +1883,28 @@ function mehfilPlayer(rec, occs, vclass, onPick) {
   const bar = el('div', { class: 'player-bar', role: 'region', 'aria-label': 'Listen to this mehfil' },
     el('div', { class: 'player-inner' },
       frameWrap,
-      el('div', { class: 'player-row' }, playBtn, label, el('span', { class: 'spacer' }), videoBtn, stopBtn, external),
+      el('div', { class: 'player-row' }, pauseBtn, playBtn, label, el('span', { class: 'spacer' }), videoBtn, stopBtn, external),
       timeline.childElementCount ? timeline : null));
 
   function syncFrame() {
-    frameWrap.hidden = !frame;
-    frameWrap.classList.toggle('collapsed', !showVideo);
-    videoBtn.setAttribute('aria-pressed', String(Boolean(frame) && showVideo));
-    videoBtn.textContent = frame && showVideo ? 'Hide video' : 'Video';
-    stopBtn.hidden = !frame;
+    const active = Boolean(frame);
+    frameWrap.hidden = !active;
+    frameWrap.classList.toggle('collapsed', active && !showVideo);
+    bar.classList.toggle('bg-playing', active && !showVideo && !paused);
+    pauseBtn.hidden = !active;
+    pauseBtn.textContent = paused ? '▶ Resume' : '⏸ Pause';
+    playBtn.classList.toggle('primary', !active);
+    playBtn.classList.toggle('ghost', active);
+    playBtn.classList.toggle('small', active);
+    playBtn.replaceChildren(active ? '↺ ' : '▶ Listen at ', tsText);
+    playBtn.title = active ? 'Jump player to the selected verse’s timestamp' : 'Start listening from this verse';
+    videoBtn.hidden = !active;
+    videoBtn.setAttribute('aria-pressed', String(active && showVideo));
+    videoBtn.textContent = showVideo ? '▾ Collapse' : (paused ? '▴ Show video' : '▴ Show video · playing');
+    stopBtn.hidden = !active;
+    if (playingOcc) {
+      frameTitle.textContent = `${paused ? 'Paused' : 'Playing'} · ${playingOcc.verse?.poet?.name || 'Mehfil'} (${playingOcc.timestamp_label || '0:00'})`;
+    }
   }
 
   function setCurrent(o) {
@@ -1881,6 +1922,8 @@ function mehfilPlayer(rec, occs, vclass, onPick) {
 
   function play(o, ms = o.start_ms) {
     setCurrent(o);
+    playingOcc = o;
+    paused = false;
     if (o?.verse_id) api(`/verses/${encodeURIComponent(o.verse_id)}/listen`, { method: 'POST' }).catch(() => {});
     const seconds = Math.max(0, Math.floor((Number(ms) || 0) / 1000));
     if (!youtubeId) {
@@ -1889,20 +1932,25 @@ function mehfilPlayer(rec, occs, vclass, onPick) {
       return;
     }
     if (!frame) {
+      showVideo = true;
       frame = el('iframe', {
         title: `${rec.performance_title || rec.title || 'Recording'} — YouTube player`,
         allow: 'autoplay; encrypted-media; picture-in-picture; fullscreen',
         referrerpolicy: 'strict-origin-when-cross-origin',
       });
-      frameWrap.append(frame);
+      frameStage.append(frame);
     }
-    frame.src = `https://www.youtube-nocookie.com/embed/${encodeURIComponent(youtubeId)}?start=${seconds}&autoplay=1&rel=0&playsinline=1`;
+    const origin = encodeURIComponent(location.origin);
+    frame.src = `https://www.youtube-nocookie.com/embed/${encodeURIComponent(youtubeId)}?start=${seconds}&autoplay=1&rel=0&playsinline=1&enablejsapi=1&origin=${origin}`;
     syncFrame();
   }
 
   function stop() {
     frame?.remove();
     frame = null;
+    playingOcc = null;
+    paused = false;
+    showVideo = true;
     syncFrame();
   }
 

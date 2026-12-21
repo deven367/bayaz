@@ -1056,9 +1056,26 @@ body.has-player { padding-bottom: var(--dock, 0px); }
 }
 .timeline .seg:hover { opacity: 0.85; }
 .timeline .seg.current { opacity: 1; top: 0; bottom: 0; box-shadow: 0 0 0 1.5px var(--paper-raised), 0 0 0 2.5px var(--ink); z-index: 1; }
-.player-frame { width: min(100%, 400px); aspect-ratio: 16 / 9; margin: 0 0 8px; border-radius: 8px; overflow: hidden; background: #000; }
+.player-frame {
+  width: min(100%, 400px); margin: 0 0 8px; border-radius: 10px; overflow: hidden;
+  border: 1px solid var(--rule-strong); background: var(--paper-sunk);
+}
+.player-frame-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 5px 8px 5px 10px; font-family: var(--font-sans); font-size: 0.76rem; color: var(--muted);
+  border-bottom: 1px solid var(--rule);
+}
+.player-frame-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.player-frame-stage { width: 100%; aspect-ratio: 16 / 9; background: #000; }
 .player-frame iframe { width: 100%; height: 100%; border: 0; display: block; }
-.player-frame.collapsed { height: 1px; aspect-ratio: auto; margin: 0; opacity: 0; pointer-events: none; }
+/* Keep collapsed iframe at real dimensions off-screen so mobile browsers never suspend audio playback. */
+.player-frame.collapsed {
+  position: fixed; left: -9999px; bottom: 0; width: 200px; height: 112px;
+  margin: 0; border: 0; opacity: 0.01; pointer-events: none;
+}
+.player-frame.collapsed .player-frame-bar { display: none; }
+.player-frame.collapsed .player-frame-stage { width: 200px; height: 112px; aspect-ratio: auto; }
+.player-bar.bg-playing { border-top-color: var(--accent); }
 
 /* ---------- Desktop: split pane --------------------------------------------- */
 
