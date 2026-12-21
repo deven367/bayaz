@@ -1098,18 +1098,25 @@ def seed_mehfil_recording(conn: Connection, works: dict[str, str]) -> None:
                          (new_rec_title, MEHFIL_DURATION_MS, recording_id))
     if conn.execute("SELECT 1 FROM occurrence WHERE id = ?", (mehfil_id("occurrence", "1"),)).fetchone():
         return
-    # Detach any raw full-video subtitle dump occurrence (unplaced, unattributed, >10 lines); keep the verse itself.
+    # Detach only positively identified raw full-video subtitle dumps (unplaced, unattributed, unannotated,
+    # unbookmarked, role='base', >=50 lines); keep the verse itself and preserve any real girahs/notes.
     mehfil_verse_ids = {mehfil_id("verse", v[0]) for v in MEHFIL_VERSES}
-    for occ in conn.execute("SELECT id, verse_id, reading_id FROM occurrence WHERE recording_id = ?", (recording_id,)).fetchall():
+    for occ in conn.execute(
+        "SELECT id, verse_id, reading_id, role, note, bayaan, movement FROM occurrence WHERE recording_id = ?",
+        (recording_id,),
+    ).fetchall():
         if occ["verse_id"] in mehfil_verse_ids:
+            continue
+        if occ["role"] != "base" or occ["note"] or occ["bayaan"] or occ["movement"]:
             continue
         has_work = conn.execute("SELECT 1 FROM work_verse WHERE verse_id = ? LIMIT 1", (occ["verse_id"],)).fetchone()
         has_claim = conn.execute("SELECT 1 FROM claim WHERE verse_id = ? LIMIT 1", (occ["verse_id"],)).fetchone()
+        has_bookmark = conn.execute("SELECT 1 FROM bookmark WHERE occurrence_id = ? LIMIT 1", (occ["id"],)).fetchone()
         line_count = conn.execute(
             "SELECT coalesce(max(line_no), 0) FROM reading_line WHERE reading_id = coalesce(?, (SELECT preferred_reading_id FROM verse WHERE id = ?))",
             (occ["reading_id"], occ["verse_id"]),
         ).fetchone()[0]
-        if not has_work and not has_claim and line_count > 10:
+        if not has_work and not has_claim and not has_bookmark and line_count >= 50:
             conn.execute("DELETE FROM occurrence WHERE id = ?", (occ["id"],))
     offset = conn.execute("SELECT coalesce(max(seq), 0) FROM occurrence WHERE recording_id = ?",
                           (recording_id,)).fetchone()[0]

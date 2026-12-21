@@ -1824,16 +1824,41 @@ function mehfilPlayer(rec, occs, vclass, onPick) {
   const timed = occs.filter((o) => Number.isFinite(o.start_ms));
   const duration = rec.duration_ms || Math.max(1, ...timed.map((o) => o.end_ms || o.start_ms || 0));
   const youtubeId = rec.provider === 'youtube' && rec.external_id ? String(rec.external_id) : null;
+  const YT_ORIGIN = 'https://www.youtube-nocookie.com';
   let current = null;
   let playingOcc = null;
   let frame = null;
   let showVideo = true;
   let paused = false;
+  let ready = false;
+  let pendingCmd = null;
+
+  function postYT(payload) {
+    try {
+      frame?.contentWindow?.postMessage(JSON.stringify(payload), YT_ORIGIN);
+    } catch { /* ignore cross-origin postMessage errors */ }
+  }
 
   function sendYouTube(func) {
-    try {
-      frame?.contentWindow?.postMessage(JSON.stringify({ event: 'command', func, args: [] }), 'https://www.youtube-nocookie.com');
-    } catch { /* ignore cross-origin postMessage errors */ }
+    if (!frame) return;
+    if (!ready) { pendingCmd = func; return; }
+    postYT({ event: 'command', func, args: [] });
+  }
+
+  function onYouTubeMessage(ev) {
+    if (ev.origin !== YT_ORIGIN || !frame || ev.source !== frame.contentWindow) return;
+    let msg;
+    try { msg = typeof ev.data === 'string' ? JSON.parse(ev.data) : ev.data; } catch { return; }
+    if (!msg || typeof msg !== 'object') return;
+    if (msg.event === 'onReady') {
+      ready = true;
+      postYT({ event: 'command', func: 'addEventListener', args: ['onStateChange'] });
+      if (pendingCmd) { const fn = pendingCmd; pendingCmd = null; sendYouTube(fn); }
+    }
+    const state = msg.event === 'onStateChange' ? msg.info
+      : (msg.event === 'infoDelivery' && msg.info && typeof msg.info.playerState === 'number' ? msg.info.playerState : null);
+    if (state === 1) { ready = true; paused = false; syncFrame(); }
+    else if (state === 2 || state === 0) { ready = true; paused = true; syncFrame(); }
   }
 
   const tsText = el('span', { class: 'mono', text: '0:00' });
@@ -1944,8 +1969,14 @@ function mehfilPlayer(rec, occs, vclass, onPick) {
         allow: 'autoplay; encrypted-media; picture-in-picture; fullscreen',
         referrerpolicy: 'strict-origin-when-cross-origin',
       });
+      frame.addEventListener('load', () => {
+        postYT({ event: 'listening', id: 1 });
+        postYT({ event: 'command', func: 'addEventListener', args: ['onStateChange'] });
+      });
       frameStage.append(frame);
     }
+    ready = false;
+    pendingCmd = null;
     const origin = encodeURIComponent(location.origin);
     frame.src = `https://www.youtube-nocookie.com/embed/${encodeURIComponent(youtubeId)}?start=${seconds}&autoplay=1&rel=0&playsinline=1&enablejsapi=1&origin=${origin}`;
     syncFrame();
@@ -1956,18 +1987,22 @@ function mehfilPlayer(rec, occs, vclass, onPick) {
     frame = null;
     playingOcc = null;
     paused = false;
+    ready = false;
+    pendingCmd = null;
     showVideo = true;
     syncFrame();
   }
 
   function mount() {
     document.body.classList.add('has-player');
+    window.addEventListener('message', onYouTubeMessage);
     const root = document.documentElement;
     const measure = () => root.style.setProperty('--dock', `${Math.ceil(bar.getBoundingClientRect().height)}px`);
     measure();
     const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : null;
     ro?.observe(bar);
     onLeave(() => {
+      window.removeEventListener('message', onYouTubeMessage);
       ro?.disconnect();
       stop();
       root.style.removeProperty('--dock');

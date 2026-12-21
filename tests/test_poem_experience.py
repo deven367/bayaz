@@ -272,57 +272,110 @@ def test_migration_007_backfills_language_and_devanagari_spans(tmp_path):
 
 def test_listen_event_and_dense_reordering(client):
     work_id = mehfil_id("work", "maula-maula-laakh-pukaare")
+    other_work = mehfil_id("work", "bhala-hua-mori-gagri-phooti")
     work = client.get(f"/api/works/{work_id}").json()
-    verses = work["verses"]
-    v3 = verses[2]["id"]
+    orig_ids = [v["id"] for v in work["verses"]]
+    v3 = orig_ids[2]
     assert client.post(f"/api/verses/{v3}/listen").status_code == 200
     assert client.post("/api/verses/missing/listen").status_code == 404
     assert client.patch(f"/api/verses/{v3}", json={"work_id": work_id, "position": 5}).status_code == 200
     after = client.get(f"/api/works/{work_id}").json()["verses"]
     assert [v["position"] for v in after] == list(range(1, len(after) + 1))
+    # Moving verse 3 to position 5 lands it strictly at index 4 (5th slot).
+    assert [v["id"] for v in after] == [orig_ids[0], orig_ids[1], orig_ids[3], orig_ids[4], v3, orig_ids[5]]
+    # Moving a verse to another work compacts the source work densely too.
+    assert client.patch(f"/api/verses/{v3}", json={"work_id": other_work, "position": 1}).status_code == 200
+    remaining = client.get(f"/api/works/{work_id}").json()["verses"]
+    assert [v["position"] for v in remaining] == list(range(1, len(remaining) + 1))
 
 
-def test_complete_edit_replaces_in_place_and_keeps_complete_when_same_length(client):
+def test_complete_edit_replaces_in_place_and_never_overwrites_sung_reading(client):
     verse = client.post("/api/capture", json={
         "roman_lines": ["Line one", "Line two"],
+        "recording_performer": "Singer",
+        "recording_url": "https://youtu.be/keepSung?t=15",
     }).json()
+    sung_id = verse["preferred_reading_id"]
+    # Add a second remembered reading so reading_count > 1 before completing.
+    assert client.post(f"/api/verses/{verse['id']}/readings", json={
+        "kind": "remembered", "roman_lines": ["Line one alt", "Line two alt"],
+    }).status_code == 200
     res = client.post(f"/api/verses/{verse['id']}/complete", json={
         "roman_lines": ["Line one edited", "Line two edited"],
         "source_title": "Diwan",
     }).json()
     assert res["completeness"] == "complete"
-    assert len(res["readings"]) == 2
-    # Editing the same source updates the published reading in place instead of stacking duplicates.
+    # Sung occurrence reading stays untouched; new published completion is separate.
+    sung_reading = next(r for r in res["readings"] if r["id"] == sung_id)
+    assert [l["text"] for l in sung_reading["lines"]] == ["Line one", "Line two"]
+    count_after_first = len(res["readings"])
+    # Editing the same source updates the unlinked published completion in place.
     res2 = client.post(f"/api/verses/{verse['id']}/complete", json={
         "roman_lines": ["Line one final", "Line two final"],
         "source_title": "Diwan",
     }).json()
-    assert len(res2["readings"]) == 2
+    assert len(res2["readings"]) == count_after_first
     assert any(l["text"] == "Line one final" for l in res2["readings"][0]["lines"])
 
 
-def test_seed_upgrades_existing_raw_dump_mehfil_recording(tmp_path):
+def test_seed_upgrades_raw_dump_but_preserves_legitimate_girah_and_bookmarks(tmp_path):
     from bayaz.capture import YouTubeAdd, add_youtube
     from bayaz.seed import MEHFIL_TITLE, MEHFIL_URL, PERFORMER
     with database(tmp_path / "preexisting.db") as conn:
-        added = add_youtube(conn, YouTubeAdd(
+        dump = add_youtube(conn, YouTubeAdd(
             url=MEHFIL_URL,
             title="Farid Ayaz & Abu Mohammed",
             performer="Farid Ayaz & Abu Mohammed",
-            hindi_lines=[f"पंक्ति {i}" for i in range(1, 16)],
+            hindi_lines=[f"पंक्ति {i}" for i in range(1, 61)],
             starts_ms=[1000],
         ))
-        dump_verse_id = added["id"]
+        dump_verse_id = dump["id"]
+        # Also add a real 11-line girah with a bookmark — must NOT be deleted!
+        girah = add_youtube(conn, YouTubeAdd(
+            url=MEHFIL_URL,
+            title="Farid Ayaz & Abu Mohammed",
+            performer="Farid Ayaz & Abu Mohammed",
+            hindi_lines=[f"गिरह {i}" for i in range(1, 12)],
+            starts_ms=[90000],
+        ))
+        girah_occ = conn.execute("SELECT id FROM occurrence WHERE verse_id = ?", (girah["id"],)).fetchone()[0]
+        with conn:
+            conn.execute("UPDATE occurrence SET role = 'girah', note = 'Real girah' WHERE id = ?", (girah_occ,))
+            conn.execute(
+                "INSERT INTO bookmark (id, occurrence_id, anchor_ms, note) VALUES ('bm-1', ?, 90000, 'Keep me')",
+                (girah_occ,),
+            )
         load_seed(conn)
         rec_id = conn.execute("SELECT id FROM recording WHERE url = ?", (MEHFIL_URL,)).fetchone()[0]
         rec = repo.get_recording(conn, rec_id)
         assert rec["title"] == MEHFIL_TITLE
         assert rec["performer"] == PERFORMER
-        assert rec["occurrence_count"] == 25
-        assert rec["occurrences"][0]["seq"] == 1
-        assert rec["occurrences"][0]["movement"] == "Aamad · Ab lafz-o-bayaan"
-        # The user's original raw dump verse is still kept in the library, just detached from the mehfil spine.
+        # Raw 60-line dump occurrence detached, legitimate girah + bookmark preserved alongside the 25 seeded ones.
+        assert rec["occurrence_count"] == 26
         assert conn.execute("SELECT 1 FROM verse WHERE id = ?", (dump_verse_id,)).fetchone() is not None
+        assert conn.execute("SELECT 1 FROM occurrence WHERE id = ?", (girah_occ,)).fetchone() is not None
+        assert conn.execute("SELECT 1 FROM bookmark WHERE id = 'bm-1'").fetchone() is not None
+
+
+def test_legacy_import_backfills_hi_when_preferred_reading_is_roman(tmp_path):
+    import json
+    from bayaz.export import export_jsonl, import_jsonl
+    with database(tmp_path / "src.db") as conn:
+        v = repo.get_verse(conn, "v1") if False else None
+        with conn:
+            conn.execute("INSERT INTO verse (id, kind, language) VALUES ('v1', 'sher', 'hi')")
+            conn.execute("INSERT INTO reading (id, verse_id, kind) VALUES ('r-hi', 'v1', 'performed')")
+            conn.execute("INSERT INTO reading (id, verse_id, kind) VALUES ('r-rom', 'v1', 'published')")
+            conn.execute("UPDATE verse SET preferred_reading_id = 'r-rom' WHERE id = 'v1'")
+            conn.execute("INSERT INTO reading_line VALUES ('r-hi', 1, 'hi', 'भला हुआ मोरी गगरी फूटी')")
+            conn.execute("INSERT INTO reading_line VALUES ('r-rom', 1, 'roman', 'Bhala hua mori gagri phooti')")
+        entries = [json.loads(line) for line in export_jsonl(conn).splitlines()]
+    for entry in entries[1:]:
+        if entry["table"] == "verse":
+            entry["row"].pop("language", None)
+    with database(":memory:") as restored:
+        import_jsonl(restored, (json.dumps(e) for e in entries))
+        assert restored.execute("SELECT language FROM verse WHERE id = 'v1'").fetchone()[0] == "hi"
 
 
 def test_place_credit_requires_colon():

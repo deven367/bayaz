@@ -190,11 +190,13 @@ def complete_verse(conn: Connection, verse_id: str, payload: CompletionInput) ->
         )
     """, (verse_id,)).fetchone()[0]
     source_id = repo.ensure_source(conn, payload.source_title, payload.source_url)
+    # Never overwrite a reading linked to a recording occurrence (the sung text); only update an existing unlinked completion.
     reading_count = conn.execute("SELECT count(*) FROM reading WHERE verse_id = ?", (verse_id,)).fetchone()[0]
     existing = conn.execute("""
         SELECT id FROM reading
         WHERE verse_id = ? AND kind = ? AND coalesce(source_id, '') = coalesce(?, '')
           AND (? > 1 OR id != coalesce(?, ''))
+          AND NOT EXISTS (SELECT 1 FROM occurrence o WHERE o.reading_id = reading.id)
         ORDER BY revision DESC LIMIT 1
     """, (verse_id, payload.kind, source_id, reading_count, previous)).fetchone()
     if existing:

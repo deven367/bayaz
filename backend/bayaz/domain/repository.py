@@ -1210,36 +1210,46 @@ def update_work(conn: Connection, work_id: str, changes: dict) -> dict:
     return get_work(conn, work_id)
 
 
-def seat_verse(conn: Connection, work_id: str, verse_id: str, position: int | None, role: str | None) -> None:
-    """Place a verse in a work, shifting later verses down when the position is taken."""
-    existing = conn.execute(
-        "SELECT position, role, source_id FROM work_verse WHERE work_id = ? AND verse_id = ?", (work_id, verse_id)
-    ).fetchone()
-    role = role or (existing["role"] if existing else "body")
-    if existing:
-        conn.execute("DELETE FROM work_verse WHERE work_id = ? AND verse_id = ?", (work_id, verse_id))
-    if position is None:
-        position = existing["position"] if existing else conn.execute(
-            "SELECT coalesce(max(position), 0) + 1 FROM work_verse WHERE work_id = ?", (work_id,)
-        ).fetchone()[0]
-    elif conn.execute("SELECT 1 FROM work_verse WHERE work_id = ? AND position = ?", (work_id, position)).fetchone():
-        # Two passes keep UNIQUE (work_id, position) satisfied while rows move.
-        conn.execute("UPDATE work_verse SET position = position + 1000000 WHERE work_id = ? AND position >= ?",
-                     (work_id, position))
-        conn.execute("UPDATE work_verse SET position = position - 999999 WHERE work_id = ? AND position >= 1000000",
-                     (work_id,))
-    conn.execute(
-        "INSERT INTO work_verse (work_id, verse_id, position, role, source_id) VALUES (?, ?, ?, ?, ?)",
-        (work_id, verse_id, position, role, existing["source_id"] if existing else None),
-    )
-    # Keep positions densely numbered 1..N so moving a verse never leaves numbering gaps.
+def compact_work_positions(conn: Connection, work_id: str) -> None:
     ordered = conn.execute(
         "SELECT verse_id FROM work_verse WHERE work_id = ? ORDER BY position", (work_id,)
     ).fetchall()
+    if not ordered:
+        return
     conn.execute("UPDATE work_verse SET position = position + 1000000 WHERE work_id = ?", (work_id,))
     for idx, row in enumerate(ordered, start=1):
         conn.execute("UPDATE work_verse SET position = ? WHERE work_id = ? AND verse_id = ?",
                      (idx, work_id, row["verse_id"]))
+
+
+def seat_verse(conn: Connection, work_id: str, verse_id: str, position: int | None, role: str | None) -> None:
+    """Place a verse in a work at exact 1-based position, keeping all positions densely numbered 1..N."""
+    existing = conn.execute(
+        "SELECT position, role, source_id FROM work_verse WHERE work_id = ? AND verse_id = ?", (work_id, verse_id)
+    ).fetchone()
+    role = role or (existing["role"] if existing else "body")
+    source_id = existing["source_id"] if existing else None
+    ordered = [
+        row["verse_id"] for row in conn.execute(
+            "SELECT verse_id FROM work_verse WHERE work_id = ? ORDER BY position", (work_id,)
+        ).fetchall()
+        if row["verse_id"] != verse_id
+    ]
+    if existing:
+        conn.execute("DELETE FROM work_verse WHERE work_id = ? AND verse_id = ?", (work_id, verse_id))
+    target_pos = position if position is not None else (existing["position"] if existing else len(ordered) + 1)
+    insert_at = max(0, min(target_pos - 1, len(ordered)))
+    ordered.insert(insert_at, verse_id)
+    conn.execute("UPDATE work_verse SET position = position + 1000000 WHERE work_id = ?", (work_id,))
+    for idx, vid in enumerate(ordered, start=1):
+        if vid == verse_id:
+            conn.execute(
+                "INSERT INTO work_verse (work_id, verse_id, position, role, source_id) VALUES (?, ?, ?, ?, ?)",
+                (work_id, verse_id, idx, role, source_id),
+            )
+        else:
+            conn.execute("UPDATE work_verse SET position = ? WHERE work_id = ? AND verse_id = ?",
+                         (idx, work_id, vid))
 
 
 def update_verse(conn: Connection, verse_id: str, changes: dict) -> VerseDetail:
@@ -1248,6 +1258,7 @@ def update_verse(conn: Connection, verse_id: str, changes: dict) -> VerseDetail:
         if changes.get(key) is not None:
             conn.execute(f"UPDATE verse SET {key} = ? WHERE id = ?", (changes[key], verse_id))
     position, role = changes.get("position"), changes.get("role")
+    old_works = [row["work_id"] for row in conn.execute("SELECT work_id FROM work_verse WHERE verse_id = ?", (verse_id,))]
     target = None
     if changes.get("work_id"):
         target = require_work(conn, changes["work_id"])["id"]
@@ -1255,12 +1266,17 @@ def update_verse(conn: Connection, verse_id: str, changes: dict) -> VerseDetail:
         target = ensure_work(conn, changes["work_title"].strip(), None)
     elif "work_id" in changes and changes["work_id"] is None:
         conn.execute("DELETE FROM work_verse WHERE verse_id = ?", (verse_id,))
+        for old_work in old_works:
+            compact_work_positions(conn, old_work)
     elif position is not None or role is not None:
         target = verse_work(conn, verse_id).get("id")
         if target is None:
             raise ValueError("Attach the verse to a work before setting its position or role")
     if target:
-        # Moving a verse takes it out of any other work.
+        # Moving a verse takes it out of any other work and compacts those source works.
         conn.execute("DELETE FROM work_verse WHERE verse_id = ? AND work_id != ?", (verse_id, target))
+        for old_work in old_works:
+            if old_work != target:
+                compact_work_positions(conn, old_work)
         seat_verse(conn, target, verse_id, position, role)
     return get_verse(conn, verse_id)

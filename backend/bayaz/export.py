@@ -80,8 +80,10 @@ def import_jsonl(conn: Connection, content: str | Iterable[str]) -> dict[str, in
                 UPDATE verse SET language = 'hi'
                 WHERE id IN ({placeholders})
                   AND language = 'ur'
-                  AND EXISTS (SELECT 1 FROM reading_line rl WHERE rl.reading_id = verse.preferred_reading_id AND rl.script = 'hi')
-                  AND NOT EXISTS (SELECT 1 FROM reading_line rl WHERE rl.reading_id = verse.preferred_reading_id AND rl.script = 'ur')
+                  AND EXISTS (SELECT 1 FROM reading JOIN reading_line ON reading_line.reading_id = reading.id
+                              WHERE reading.verse_id = verse.id AND script = 'hi')
+                  AND NOT EXISTS (SELECT 1 FROM reading JOIN reading_line ON reading_line.reading_id = reading.id
+                                  WHERE reading.verse_id = verse.id AND script = 'ur')
             """, tuple(missing_language))
             annotate_all(conn)
         rebuild(conn)
