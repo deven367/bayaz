@@ -11,8 +11,9 @@ from pydantic import BaseModel
 
 from . import authors, youtube
 from .capture import (
-    CaptureInput, ClaimInput, InterpretationInput, ReadingInput, RecordingInput, Text,
-    WebURL, YouTubeAdd, add_claim, add_reading, add_recording, add_youtube, capture,
+    CaptureInput, ClaimInput, CompletionInput, InterpretationInput, InterpretationPatch, MotifInput,
+    ReadingInput, RecordingInput, Text, VersePatch, WebURL, WorkPatch, YouTubeAdd, add_claim, add_reading,
+    add_recording, add_youtube, capture, complete_verse,
 )
 from .config import web_dir
 from .db import atomic, database
@@ -163,6 +164,12 @@ def create_app(db_path: str | Path | None = None, static_dir: str | Path | None 
             repo.record_event(conn, verse_id, "visit")
         return {"ok": True}
 
+    @api.post("/api/verses/{verse_id}/listen")
+    def listen(verse_id: str, conn: Db):
+        with atomic(conn):
+            repo.record_event(conn, verse_id, "listen")
+        return {"ok": True}
+
     @api.post("/api/verses/{verse_id}/interpretations")
     def interpret(verse_id: str, payload: InterpretationInput, conn: Db):
         with atomic(conn):
@@ -195,6 +202,73 @@ def create_app(db_path: str | Path | None = None, static_dir: str | Path | None 
         with atomic(conn):
             return authors.save_evidence(conn, verse_id, **payload.model_dump())
 
+    @api.patch("/api/verses/{verse_id}")
+    def edit_verse(verse_id: str, payload: VersePatch, conn: Db) -> repo.VerseDetail:
+        with atomic(conn):
+            return repo.update_verse(conn, verse_id, payload.model_dump(exclude_unset=True))
+
+    @api.post("/api/verses/{verse_id}/complete")
+    def complete(verse_id: str, payload: CompletionInput, conn: Db) -> repo.VerseDetail:
+        with atomic(conn):
+            return complete_verse(conn, verse_id, payload)
+
+    @api.post("/api/verses/{verse_id}/motifs")
+    def add_motif(verse_id: str, payload: MotifInput, conn: Db):
+        with atomic(conn):
+            return {"verse_id": verse_id, "motifs": repo.add_verse_motif(conn, verse_id, payload.label)}
+
+    @api.delete("/api/verses/{verse_id}/motifs/{slug}")
+    def remove_motif(verse_id: str, slug: str, conn: Db):
+        with atomic(conn):
+            repo.remove_verse_motif(conn, verse_id, slug)
+        return {"ok": True}
+
+    @api.patch("/api/interpretations/{interpretation_id}")
+    def edit_interpretation(interpretation_id: str, payload: InterpretationPatch, conn: Db):
+        with atomic(conn):
+            return repo.update_interpretation(conn, interpretation_id, payload.model_dump(exclude_unset=True))
+
+    @api.delete("/api/interpretations/{interpretation_id}")
+    def delete_interpretation(interpretation_id: str, conn: Db):
+        with atomic(conn):
+            repo.delete_interpretation(conn, interpretation_id)
+        return {"ok": True}
+
+    @api.get("/api/works")
+    def works(conn: Db):
+        with atomic(conn, write=False):
+            return {"items": repo.list_works(conn)}
+
+    @api.get("/api/works/{work_id}")
+    def work_detail(work_id: str, conn: Db):
+        with atomic(conn, write=False):
+            return repo.get_work(conn, work_id)
+
+    @api.patch("/api/works/{work_id}")
+    def edit_work(work_id: str, payload: WorkPatch, conn: Db):
+        with atomic(conn):
+            return repo.update_work(conn, work_id, payload.model_dump(exclude_unset=True))
+
+    @api.get("/api/recordings")
+    def recordings(conn: Db):
+        with atomic(conn, write=False):
+            return {"items": repo.list_recordings(conn)}
+
+    @api.get("/api/recordings/{recording_id}")
+    def recording_detail(recording_id: str, conn: Db):
+        with atomic(conn, write=False):
+            return repo.get_recording(conn, recording_id)
+
+    @api.get("/api/people/{person_id}")
+    def person_detail(person_id: str, conn: Db):
+        with atomic(conn, write=False):
+            return repo.get_person(conn, person_id)
+
+    @api.get("/api/lughat/{lexeme_id}")
+    def lexeme_detail(lexeme_id: str, conn: Db):
+        with atomic(conn, write=False):
+            return repo.get_lexeme(conn, lexeme_id)
+
     @api.get("/api/motifs")
     def motifs(conn: Db):
         return {"items": repo.list_motifs(conn)}
@@ -225,9 +299,16 @@ def create_app(db_path: str | Path | None = None, static_dir: str | Path | None 
         with atomic(conn, write=False):
             return repo.dashboard_stats(conn)
 
+    class RevalidatingStaticFiles(StaticFiles):
+        async def get_response(self, path: str, scope):
+            response = await super().get_response(path, scope)
+            if response.status_code in (200, 304) and (path in ("", ".") or path.endswith((".html", ".js", ".css"))):
+                response.headers["Cache-Control"] = "no-cache"
+            return response
+
     directory = Path(static_dir) if static_dir is not None else web_dir()
     if directory.is_dir():
-        api.mount("/", StaticFiles(directory=directory, html=True), name="web")
+        api.mount("/", RevalidatingStaticFiles(directory=directory, html=True), name="web")
     else:
         @api.get("/", include_in_schema=False)
         def health():

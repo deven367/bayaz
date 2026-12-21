@@ -8,8 +8,12 @@ from bayaz.seed import load_seed, seed_verse_id
 
 
 def test_every_starter_reading_has_devanagari_roman_and_an_english_meaning(seeded):
+    starters = {seed_verse_id(index) for index in range(1, 16)}
     for verse in repo.list_verses(seeded)["items"]:
         assert verse["literal"]
+        assert verse["hindi_lines"] and verse["roman_lines"]
+        if verse["id"] not in starters:
+            continue  # Mehfil verses run from one sung line to an eight-line abyat.
         for reading in repo.get_verse(seeded, verse["id"])["readings"]:
             for script in ("hi", "roman"):
                 assert [line["line_no"] for line in reading["lines"] if line["script"] == script] == [1, 2]

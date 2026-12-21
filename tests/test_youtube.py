@@ -63,6 +63,76 @@ def test_parse_description_credits():
     assert youtube.parse_description_credits("Lead Vocalist: B")["performer"] == "B"
 
 
+AJAB_204_CREDITS = """Song Credits:
+Lead Vocals & Harmonium: Fariduddin Ayaz & Abu Muhammad
+Chorus & Clapping: Ghulam Akram, Ali Akbar
+Dholak: Muhammad Ashfa, Muhammad Nawab Kallan
+
+Song Translation: Homayra Ziad
+Conversation Translation: Prashant Parvataneni
+
+Place: Sanskriti Kendra, New Delhi, India
+Date of Recording: November, 2006
+"""
+
+
+def test_parse_description_credits_reads_ajab_shahar_song_headers():
+    credits = youtube.parse_description_credits(
+        "Qawwals Fariduddin Ayaz and Abu Mohammed bring together the voices of Baba Zaheen Shah and Kabir.\n"
+        "Find lyrics at: http://ajabshahar.com/songs/details/204/Maula-Maula-Laakh-Pukaare-Bhala\n\n"
+        + AJAB_204_CREDITS
+    )
+    assert credits == {
+        "poet": None, "performer": "Fariduddin Ayaz & Abu Muhammad", "translator": "Homayra Ziad",
+        "location": "Sanskriti Kendra, New Delhi, India", "recorded_date": "November, 2006",
+        "archive_url": "http://ajabshahar.com/songs/details/204/Maula-Maula-Laakh-Pukaare-Bhala",
+    }
+    # The more specific header wins when both appear; the older headers still parse.
+    assert youtube.parse_description_credits("Date: 2016\nDate of Recording: 2006")["recorded_date"] == "2006"
+    assert youtube.parse_description_credits("Place of Recording: Bikaner")["location"] == "Bikaner"
+    assert youtube.parse_description_credits("Lead Vocals: C")["performer"] == "C"
+
+
+def test_subtitle_tracks_prefer_exact_tags_then_regional_variants():
+    vtt = [{"ext": "vtt"}]
+    assert youtube.subtitle_tracks({"en-IN": vtt, "hi": vtt}) == {"hi": "hi", "en": "en-IN"}
+    assert youtube.subtitle_tracks({"en": vtt, "en-IN": vtt, "ur-PK": vtt}) == {"ur": "ur-PK", "en": "en"}
+    assert youtube.subtitle_tracks({"en-US": vtt, "en-GB": vtt, "en-IN": vtt}) == {"en": "en-IN"}
+    assert youtube.subtitle_tracks({"en-US": vtt, "en-GB": vtt}) == {"en": "en-GB"}
+    # Script variants are transliterations and other formats cannot be parsed.
+    assert youtube.subtitle_tracks({"hi-Latn": vtt, "en-IN": [{"ext": "srv3"}], "fr": vtt}) == {}
+
+
+def test_inspect_video_maps_regional_subtitles_to_base_languages():
+    video_id = "Ybayv7RvCXg"
+    url = youtube.WATCH_URL + video_id
+
+    def runner(args):
+        assert args[-1] == url
+        if "--dump-single-json" in args:
+            return json.dumps({
+                "id": video_id, "title": "Maula Maula", "duration": 2108,
+                "description": AJAB_204_CREDITS,
+                "subtitles": {"hi": [{"ext": "vtt"}], "en-IN": [{"ext": "vtt"}]},
+            })
+        assert args[args.index("--sub-langs") + 1] == "hi,en-IN"
+        template = args[args.index("--output") + 1]
+        for tag, data in (("hi", "WEBVTT\n\n12:03.000 --> 12:08.000\nमस्जिद ढा दे\n"),
+                          ("en-IN", "WEBVTT\n\n12:03.000 --> 12:08.000\nDemolish the mosque\n")):
+            Path(template.replace(".%(ext)s", f".{tag}.vtt")).write_text(data, encoding="utf-8")
+        return ""
+
+    result = youtube.inspect_video(url, runner=runner)
+    assert result["subtitle_languages"] == ["hi", "en"]
+    assert result["segments"] == [{
+        "start_ms": 723000, "end_ms": 728000, "timestamp_label": "12:03",
+        "hi": "मस्जिद ढा दे", "ur": None, "en": "Demolish the mosque",
+    }]
+    assert result["credits"]["performer"] == "Fariduddin Ayaz & Abu Muhammad"
+    assert result["credits"]["recorded_date"] == "November, 2006"
+    assert result["performer_source"] == "description"
+
+
 def test_parse_vtt_handles_metadata_entities_and_empty_cues():
     vtt = "\ufeffWEBVTT\n\nNOTE ignored\n00:04.000 --> 00:05.000\nHidden\n\n"
     vtt += "STYLE\n::cue { color: white; }\n\n"
@@ -283,21 +353,26 @@ def test_seed_upgrades_12_verses_and_migrates_existing_search(tmp_path, monkeypa
             patch.setattr(seed, "MATLA_VIDEO_ID", "BY8oyF1xyCs")
             patch.setattr(seed, "MATLA_VIDEO_TITLE", "Ehl-e Dair-o Haram · private gathering")
             assert seed._load_seed(old) == 12
-        before = next(item for item in repo.get_verse(old, seed.seed_verse_id(1))["recordings"]
-                      if item["url"] == seed.LEGACY_MATLA_URL)
+        # Read the unmigrated schema directly; the repository expects the current columns.
+        before = dict(old.execute("""
+            SELECT occurrence.id AS occurrence_id, recording_id FROM occurrence
+            JOIN recording ON recording.id = recording_id WHERE verse_id = ? AND url = ?
+        """, (seed.seed_verse_id(1), seed.LEGACY_MATLA_URL)).fetchone())
         old.execute("INSERT INTO bookmark (id, occurrence_id, anchor_ms, note) VALUES ('kept', ?, 0, 'keep this')",
                     (before["occurrence_id"],))
-        reading_id = repo.get_verse(old, seed.seed_verse_id(2))["preferred_reading_id"]
+        reading_id = old.execute(
+            "SELECT preferred_reading_id FROM verse WHERE id = ?", (seed.seed_verse_id(2),)
+        ).fetchone()[0]
         old.execute("DELETE FROM reading_line WHERE script = 'hi'")  # Legacy seeds had no transliterations.
         old.execute("INSERT INTO reading_line VALUES (?, 1, 'hi', 'क़लम')", (reading_id,))
     with database(path) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 7
         assert search(conn, "der haram")["items"][0]["verse"]["id"] == seed.seed_verse_id(1)
         assert search(conn, "क़लम")["items"][0]["verse"]["id"] == seed.seed_verse_id(2)
-        assert seed.load_seed(conn) == 3
+        assert seed.load_seed(conn) == 3 + len(seed.MEHFIL_VERSES)
         assert repo.get_summary(conn, seed.seed_verse_id(2))["hindi_lines"] == ["क़लम"]
         assert search(conn, "दीवाने कम")["items"][0]["verse"]["id"] == seed.seed_verse_id(1)
-        assert repo.stats(conn)["verses"] == 15
+        assert repo.stats(conn)["verses"] == 15 + len(seed.MEHFIL_VERSES)
         assert {channel["name"] for channel in repo.list_channels(conn)} == {
             "The Dream Journey", "ajab shahar - kabir project",
         }

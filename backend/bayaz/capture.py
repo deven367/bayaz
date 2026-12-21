@@ -32,8 +32,17 @@ def web_url(value: str) -> str:
     return value
 
 
+def language_code(value: str) -> str:
+    value = value.strip()
+    if not re.fullmatch(r"[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})*", value):
+        raise ValueError("Use a language code such as ur, hi, pa, fa or awa")
+    return value
+
+
 Text = Annotated[str, AfterValidator(nonblank)]
 WebURL = Annotated[str, AfterValidator(web_url)]
+Language = Annotated[str, AfterValidator(language_code)]
+Completeness = Literal["complete", "partial"]
 
 
 class ReadingLines(BaseModel):
@@ -101,6 +110,7 @@ class CaptureInput(ReadingLines):
     recording_url: WebURL | None = None
     timestamp: str | int | None = None
     occurrence_role: OccurrenceRole = "base"
+    language: Language | None = None
 
     @model_validator(mode="after")
     def validate_recording(self):
@@ -111,6 +121,120 @@ class CaptureInput(ReadingLines):
         if self.timestamp is not None and self.recording_url is None:
             raise ValueError("A timestamp requires a recording URL")
         return self
+
+
+class VersePatch(BaseModel):
+    language: Language | None = None
+    completeness: Completeness | None = None
+    work_id: str | None = None
+    work_title: str | None = None
+    position: Annotated[int, Field(gt=0)] | None = None
+    role: Annotated[str, AfterValidator(nonblank)] | None = None
+
+
+class WorkPatch(BaseModel):
+    title: Text | None = None
+    form: Text | None = None
+    language: Language | None = None
+    radif: str | None = None
+    qafiya_family: str | None = None
+    behr: str | None = None
+    story: str | None = None
+    source_url: WebURL | None = None
+
+    @model_validator(mode="after")
+    def keep_required_columns(self):
+        for key in ("title", "form", "language"):
+            if key in self.model_fields_set and getattr(self, key) is None:
+                raise ValueError(f"The work {key} cannot be cleared")
+        for key in ("radif", "qafiya_family", "behr", "story"):
+            if key in self.model_fields_set:
+                val = getattr(self, key)
+                if isinstance(val, str) and not val.strip():
+                    setattr(self, key, None)
+        return self
+
+
+class InterpretationPatch(BaseModel):
+    kind: InterpretationKind | None = None
+    body: Text | None = None
+    author: str | None = None
+
+    @model_validator(mode="after")
+    def keep_required_columns(self):
+        for key in ("kind", "body"):
+            if key in self.model_fields_set and getattr(self, key) is None:
+                raise ValueError(f"The interpretation {key} cannot be cleared")
+        return self
+
+
+class MotifInput(BaseModel):
+    label: Text
+
+
+class CompletionInput(ReadingLines):
+    """A sourced full text for a verse that was only partly sung."""
+    kind: ReadingKind = "published"
+    source_title: str | None = None
+    source_url: WebURL | None = None
+    make_preferred: bool = True
+
+
+def complete_verse(conn: Connection, verse_id: str, payload: CompletionInput) -> repo.VerseDetail:
+    verse = repo.require_verse(conn, verse_id)
+    previous = verse["preferred_reading_id"]
+    prior_min = conn.execute("""
+        SELECT min(max_line) FROM (
+            SELECT max(line_no) AS max_line FROM reading_line rl
+            JOIN reading r ON r.id = rl.reading_id WHERE r.verse_id = ? GROUP BY r.id
+        )
+    """, (verse_id,)).fetchone()[0]
+    source_id = repo.ensure_source(conn, payload.source_title, payload.source_url)
+    # Never overwrite a reading linked to a recording occurrence (the sung text); only update an existing unlinked completion.
+    reading_count = conn.execute("SELECT count(*) FROM reading WHERE verse_id = ?", (verse_id,)).fetchone()[0]
+    existing = conn.execute("""
+        SELECT id FROM reading
+        WHERE verse_id = ? AND kind = ? AND coalesce(source_id, '') = coalesce(?, '')
+          AND (? > 1 OR id != coalesce(?, ''))
+          AND NOT EXISTS (SELECT 1 FROM occurrence o WHERE o.reading_id = reading.id)
+        ORDER BY revision DESC LIMIT 1
+    """, (verse_id, payload.kind, source_id, reading_count, previous)).fetchone()
+    if existing:
+        reading_id = existing["id"]
+        conn.execute("DELETE FROM reading_line WHERE reading_id = ?", (reading_id,))
+        scripts = {"roman": payload.roman_lines, "ur": payload.urdu_lines, "hi": payload.hindi_lines}
+        for script, lines in scripts.items():
+            for line_no, text in enumerate(lines or [], start=1):
+                conn.execute("INSERT INTO reading_line (reading_id, line_no, script, text) VALUES (?, ?, ?, ?)",
+                             (reading_id, line_no, script, text))
+        conn.execute("UPDATE reading SET revision = revision + 1 WHERE id = ?", (reading_id,))
+        if payload.make_preferred:
+            conn.execute("UPDATE verse SET preferred_reading_id = ? WHERE id = ?", (reading_id, verse_id))
+        annotate_reading(conn, reading_id)
+        index_reading(conn, reading_id)
+        reading = repo.get_reading(conn, reading_id)
+    else:
+        reading = add_reading(conn, verse_id, ReadingInput(
+            kind=payload.kind, roman_lines=payload.roman_lines, urdu_lines=payload.urdu_lines,
+            hindi_lines=payload.hindi_lines, make_preferred=payload.make_preferred,
+        ), source_id)
+    count = max(line["line_no"] for line in reading["lines"])
+    is_partial = verse["completeness"] == "partial" or (prior_min is not None and count > prior_min)
+    conn.execute("""
+        UPDATE verse SET completeness = ?,
+            kind = CASE WHEN kind IN ('misra', 'fragment') AND ? > 1 THEN CASE WHEN ? = 2 THEN 'sher' ELSE 'stanza' END
+                        ELSE kind END
+        WHERE id = ?
+    """, ("partial" if is_partial else verse["completeness"], count, count, verse_id))
+    # Earlier occurrences keep pointing at what was sung, and say how much of the full text that was.
+    conn.execute("UPDATE occurrence SET reading_id = ? WHERE verse_id = ? AND reading_id IS NULL", (previous, verse_id))
+    conn.execute("""
+        UPDATE occurrence
+        SET sung_lines = (SELECT max(line_no) FROM reading_line WHERE reading_id = occurrence.reading_id)
+        WHERE verse_id = :verse AND sung_lines IS NULL AND reading_id IS NOT NULL AND reading_id != :reading
+          AND (SELECT max(line_no) FROM reading_line WHERE reading_id = occurrence.reading_id) < :count
+    """, {"verse": verse_id, "reading": reading["id"], "count": count})
+    return repo.get_verse(conn, verse_id)
 
 
 class YouTubeAdd(ReadingLines):
@@ -222,15 +346,15 @@ def recording_location(url: str) -> tuple[str, str, str | None]:
 
 
 def add_recording(
-    conn: Connection, verse_id: str, payload: RecordingInput, reading_id: str | None = None
-) -> dict:
+    conn: Connection, verse_id: str, payload: RecordingInput, reading_id: str | None = None, *, detail: bool = True,
+) -> dict | None:
     start_ms = parse_timestamp(payload.timestamp)
     if start_ms is None:
         start_ms = parse_timestamp(payload.url)
     url, provider, external_id = recording_location(payload.url)
     return repo.add_occurrence(
         conn, verse_id, payload.performer.strip(), payload.title, url, provider, external_id,
-        start_ms, payload.role, payload.note, reading_id,
+        start_ms, payload.role, payload.note, reading_id, detail=detail,
     )
 
 
@@ -261,14 +385,17 @@ def capture(conn: Connection, payload: CaptureInput) -> repo.VerseDetail:
 def insert_capture(
     conn: Connection, payload: CaptureInput, verse_id: str, *, position: int | None = None,
     role: str = "body", work_id: str | None = None, claim_rationale: str | None = None,
-    claim_locator: str | None = None,
-) -> repo.VerseDetail:
+    claim_locator: str | None = None, detail: bool = True,
+) -> repo.VerseDetail | None:
     count = max(len(lines or []) for lines in (payload.roman_lines, payload.urdu_lines, payload.hindi_lines))
     kind = "misra" if count == 1 else "sher" if count == 2 else "stanza"
+    language = payload.language or ("ur" if payload.urdu_lines else "hi" if payload.hindi_lines else "ur")
     conn.execute(
         "INSERT INTO verse (id, kind, completeness) VALUES (?, ?, ?)",
         (verse_id, kind, "partial" if kind == "misra" else "complete"),
     )
+    if language != "ur":  # 'ur' is the column default.
+        conn.execute("UPDATE verse SET language = ? WHERE id = ?", (language, verse_id))
     source_id = repo.ensure_source(conn, payload.source_title, payload.source_url)
     if payload.work_title and payload.work_title.strip():
         work_id = work_id or repo.ensure_work(conn, payload.work_title.strip(), payload.radif)
@@ -289,14 +416,10 @@ def insert_capture(
         if body and body.strip():
             repo.add_interpretation(conn, verse_id, kind, body, None)
     for label in payload.motifs or []:
-        label = label.strip().lstrip("#").strip()
-        slug = re.sub(r"[\W_]+", "-", label.casefold()).strip("-")
-        if not slug:
-            raise ValueError("Motifs must contain a letter or number")
-        repo.attach_motif(conn, verse_id, slug, label)
+        repo.attach_motif(conn, verse_id, *repo.motif_slug(label))
     if payload.recording_url:
         add_recording(conn, verse_id, RecordingInput(
             performer=payload.recording_performer or "", title=payload.recording_title, url=payload.recording_url,
             role=payload.occurrence_role, timestamp=payload.timestamp,
         ))
-    return repo.get_verse(conn, verse_id)
+    return repo.get_verse(conn, verse_id) if detail else None

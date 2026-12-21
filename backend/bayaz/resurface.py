@@ -4,7 +4,7 @@ from math import exp
 from sqlite3 import Connection
 
 from .db import atomic
-from .domain.repository import get_verse, rows
+from .domain.repository import get_verse, primary_recording, rows
 
 COOLDOWN_DAYS = 7
 
@@ -103,6 +103,18 @@ def choose(conn: Connection, day: date, seen_today: list[str]) -> tuple[str, str
     return pick["id"], reason, pool
 
 
+def context(verse: dict | None, recording: dict | None = None) -> dict:
+    """Where Today's verse can open as a whole poem or as the mehfil it was sung in."""
+    work = (verse or {}).get("work") or {}
+    return {
+        "work_id": work.get("id"), "work_title": work.get("title"),
+        "recording_id": recording["id"] if recording else None,
+        "recording_title": recording["title"] if recording else None,
+        "occurrence_id": recording["occurrence_id"] if recording else None,
+        "start_ms": recording["start_ms"] if recording else None,
+    }
+
+
 def daily_selection(conn: Connection, day: date | None = None, *, advance: bool = False) -> dict:
     day = day or date.today()
     key = day.isoformat()
@@ -120,11 +132,14 @@ def daily_selection(conn: Connection, day: date | None = None, *, advance: bool 
                 """, (key, selections[-1]["ordinal"]))
             selection = choose(conn, day, [item["verse_id"] for item in selections])
             if selection is None:
-                return {"date": key, "verse": None, "reason": "Capture a verse to begin.", "pool": "empty"}
+                empty = {"date": key, "verse": None, "reason": "Capture a verse to begin.", "pool": "empty"}
+                return empty | context(None)
             chosen = dict(zip(("verse_id", "reason", "pool"), selection, strict=True))
             ordinal = selections[-1]["ordinal"] + 1 if selections else 0
             conn.execute("""
                 INSERT INTO daily_selection (date, ordinal, verse_id, reason, pool) VALUES (?, ?, ?, ?, ?)
             """, (key, ordinal, *selection))
-        return {"date": key, "verse": get_verse(conn, chosen["verse_id"]),
-                "reason": chosen["reason"], "pool": chosen["pool"]}
+        verse = get_verse(conn, chosen["verse_id"])
+        return {"date": key, "verse": verse, "reason": chosen["reason"], "pool": chosen["pool"]} | context(
+            verse, primary_recording(conn, verse["id"])
+        )

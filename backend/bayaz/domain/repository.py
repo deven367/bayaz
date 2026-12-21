@@ -1,5 +1,7 @@
 from collections import defaultdict
 from datetime import datetime, timezone
+import json
+import re
 from sqlite3 import Connection, Row
 from typing import TypedDict
 from uuid import uuid4
@@ -30,15 +32,24 @@ class VerseSummary(TypedDict):
     dil_count: int
     has_variants: bool
     recording_count: int
+    language: str
+    completeness: str
+    lines: dict[str, list[str]]
+    work_id: str | None
+    position: int | None
+    poet_id: str | None
 
 
 class VerseDetail(TypedDict):
     id: str
     kind: str
+    language: str
+    completeness: str
     preferred_reading_id: str
     work: dict | None
     position: int | None
     role: str | None
+    poet: dict | None
     dil_count: int
     last_visited_at: str | None
     readings: list[dict]
@@ -46,6 +57,7 @@ class VerseDetail(TypedDict):
     interpretations: list[dict]
     motifs: list[dict]
     lexemes: list[dict]
+    lexeme_spans: list[dict]
     recordings: list[dict]
     work_siblings: list[dict]
 
@@ -402,9 +414,17 @@ def verse_motifs(conn: Connection, verse_id: str) -> list[dict]:
 
 
 RECORDINGS = """
-    SELECT occurrence.id AS occurrence_id, recording.id AS recording_id,
-        person.name AS performer, recording.title, recording.url, occurrence.role, start_ms, end_ms
+    SELECT occurrence.id AS occurrence_id, recording.id AS recording_id, performance.id AS performance_id,
+        occurrence.verse_id, occurrence.reading_id, reading.kind AS reading_kind,
+        person.name AS performer, performer_id, recording.title, recording.title AS recording_title,
+        recording.url, recording.provider, recording.external_id, recording.duration_ms,
+        performance.title AS performance_title, performance.date, performance.venue,
+        performance.notes AS performance_notes,
+        occurrence.seq, occurrence.role, start_ms, end_ms, occurrence.note, occurrence.bayaan,
+        occurrence.bayaan_ms, occurrence.movement, occurrence.sung_lines, occurrence.callback_work_id,
+        (SELECT title FROM work WHERE work.id = occurrence.callback_work_id) AS callback_work_title
     FROM occurrence
+    LEFT JOIN reading ON reading.id = occurrence.reading_id
     JOIN recording ON recording.id = recording_id
     JOIN performance ON performance.id = performance_id
     JOIN person ON person.id = performer_id
@@ -423,6 +443,7 @@ def verse_recordings(conn: Connection, where: str, identifier: str) -> list[dict
     recordings = rows(conn, RECORDINGS + where + " ORDER BY performer, recording_id, seq", (identifier,))
     for recording in recordings:
         recording["timestamp_label"] = timestamp_label(recording["start_ms"])
+        recording["bayaan_label"] = timestamp_label(recording["bayaan_ms"])
     return recordings
 
 
@@ -443,8 +464,8 @@ def recording_for_url(conn: Connection, url: str, performer: str | None = None) 
 def add_occurrence(
     conn: Connection, verse_id: str, performer: str, title: str | None, url: str, provider: str,
     external_id: str | None, start_ms: int | None, role: str, note: str | None,
-    reading_id: str | None = None,
-) -> dict:
+    reading_id: str | None = None, *, detail: bool = True,
+) -> dict | None:
     verse = require_verse(conn, verse_id)
     recording_id = recording_for_url(conn, url, performer)
     if not recording_id:
@@ -469,12 +490,15 @@ def add_occurrence(
            VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
         (occurrence_id, recording_id, verse_id, reading_id or verse["preferred_reading_id"], start_ms, role, sequence, note),
     )
-    return verse_recordings(conn, " WHERE occurrence.id = ?", occurrence_id)[0]
+    return verse_recordings(conn, " WHERE occurrence.id = ?", occurrence_id)[0] if detail else None
+
+
+WORK_FIELDS = "work.id, title, form, work.language, radif, qafiya_family, behr, story, source_url"
 
 
 def verse_work(conn: Connection, verse_id: str) -> dict:
     row = conn.execute(
-        """SELECT work.id, title, form, radif, qafiya_family, position, role
+        f"""SELECT {WORK_FIELDS}, position, role
            FROM work_verse JOIN work ON work.id = work_id WHERE verse_id = ?
            ORDER BY work_id LIMIT 1""",
         (verse_id,),
@@ -492,18 +516,69 @@ FIRST_LINES = """
 """
 
 
-def get_verse(conn: Connection, verse_id: str) -> VerseDetail:
+def reading_lines(conn: Connection, reading_id: str | None) -> dict[str, list[str]]:
+    """Every line of a reading, grouped by script in line order."""
+    lines: dict[str, list[str]] = {"hi": [], "roman": [], "ur": []}
+    for row in conn.execute(
+        "SELECT script, text FROM reading_line WHERE reading_id = ? ORDER BY line_no", (reading_id,)
+    ):
+        lines.setdefault(row["script"], []).append(row["text"])
+    return lines
+
+
+PERSON_FIELDS = "id, name, takhallus, lifespan, place, tradition, capsule, variants"
+
+
+def person_capsule(conn: Connection, person_id: str | None) -> dict | None:
+    row = conn.execute(f"SELECT {PERSON_FIELDS} FROM person WHERE id = ?", (person_id,)).fetchone()
+    if row is None:
+        return None
+    capsule = dict(row)
+    try:
+        capsule["variants"] = json.loads(capsule["variants"] or "[]")
+    except json.JSONDecodeError:
+        capsule["variants"] = []
+    return capsule
+
+
+def verse_poet(conn: Connection, verse_id: str) -> dict | None:
+    row = conn.execute(
+        "SELECT person_id FROM authorship WHERE verse_id = ? AND priority = 1", (verse_id,)
+    ).fetchone()
+    return person_capsule(conn, row["person_id"]) if row else None
+
+
+def verse_lexeme_spans(conn: Connection, verse_id: str) -> list[dict]:
+    """Glossary spans as character offsets into the stored line text, for inline underlining."""
+    return rows(conn, """
+        SELECT verse_lexeme.reading_id, line_no, script, start_char, end_char, lexeme_id, sense_id,
+               headword_roman, headword_ur, headword_hi, lexeme.gloss, resonance, origin
+        FROM verse_lexeme JOIN lexeme ON lexeme.id = lexeme_id JOIN reading ON reading.id = verse_lexeme.reading_id
+        WHERE verse_lexeme.verse_id = ?
+        ORDER BY reading.rowid, line_no, script, start_char, lexeme_id
+    """, (verse_id,))
+
+
+def work_siblings(conn: Connection, work_id: str, verse_id: str | None = None) -> list[dict]:
+    siblings = rows(
+        conn,
+        """SELECT verse.id, position, role, verse.language, verse.completeness, verse.preferred_reading_id,
+                  hindi.text AS hindi_first_line, roman.text AS roman_first_line, urdu.text AS urdu_first_line,
+                  (SELECT count(DISTINCT recording_id) FROM occurrence WHERE occurrence.verse_id = verse.id)
+                      AS recording_count
+           FROM work_verse JOIN verse ON verse.id = verse_id""" + FIRST_LINES +
+        " WHERE work_id = ? AND verse.id IS NOT ? ORDER BY position",
+        (work_id, verse_id),
+    )
+    for sibling in siblings:
+        sibling["lines"] = reading_lines(conn, sibling.pop("preferred_reading_id"))
+    return siblings
+
+
+def get_verse(conn: Connection, verse_id: str, *, siblings: bool = True) -> VerseDetail:
     verse = require_verse(conn, verse_id)
     work = verse_work(conn, verse_id)
     position, role = work.pop("position", None), work.pop("role", None)
-    siblings = rows(
-        conn,
-        """SELECT verse.id, position, role, hindi.text AS hindi_first_line,
-                  roman.text AS roman_first_line, urdu.text AS urdu_first_line
-           FROM work_verse JOIN verse ON verse.id = verse_id""" + FIRST_LINES +
-        " WHERE work_id = ? AND verse.id != ? ORDER BY position",
-        (work["id"], verse_id),
-    ) if work else []
     readings = conn.execute(
         """SELECT id FROM reading WHERE verse_id = ? ORDER BY id != ?, rowid""",
         (verse_id, verse["preferred_reading_id"]),
@@ -516,10 +591,13 @@ def get_verse(conn: Connection, verse_id: str) -> VerseDetail:
     return {
         "id": verse_id,
         "kind": verse["kind"],
+        "language": verse["language"],
+        "completeness": verse["completeness"],
         "preferred_reading_id": verse["preferred_reading_id"],
         "work": work or None,
         "position": position,
         "role": role,
+        "poet": verse_poet(conn, verse_id),
         **activity(conn, verse_id),
         "readings": [get_reading(conn, row["id"]) for row in readings],
         "claims": [get_claim(conn, row["id"]) for row in claims],
@@ -533,8 +611,9 @@ def get_verse(conn: Connection, verse_id: str) -> VerseDetail:
             FROM lexeme JOIN verse_lexeme ON lexeme.id = lexeme_id
             WHERE verse_id = ? ORDER BY headword_roman
         """, (verse_id,)),
+        "lexeme_spans": verse_lexeme_spans(conn, verse_id),
         "recordings": verse_recordings(conn, " WHERE occurrence.verse_id = ?", verse_id),
-        "work_siblings": siblings,
+        "work_siblings": work_siblings(conn, work["id"], verse_id) if work and siblings else [],
     }
 
 
@@ -542,11 +621,9 @@ def get_summary(conn: Connection, verse_id: str) -> VerseSummary:
     verse = require_verse(conn, verse_id)
     work = verse_work(conn, verse_id)
     author = conn.execute(
-        "SELECT person_name, status FROM authorship WHERE verse_id = ? AND priority = 1", (verse_id,)
+        "SELECT person_id, person_name, status FROM authorship WHERE verse_id = ? AND priority = 1", (verse_id,)
     ).fetchone()
-    lines = rows(conn, """
-        SELECT script, text FROM reading_line WHERE reading_id = ? ORDER BY line_no
-    """, (verse["preferred_reading_id"],))
+    lines = reading_lines(conn, verse["preferred_reading_id"])
     extras = conn.execute("""
         SELECT (SELECT count(*) FROM reading WHERE verse_id = :id) AS reading_count,
                (SELECT count(DISTINCT recording_id) FROM occurrence WHERE verse_id = :id) AS recording_count,
@@ -556,12 +633,18 @@ def get_summary(conn: Connection, verse_id: str) -> VerseSummary:
     return {
         "id": verse_id,
         "kind": verse["kind"],
-        "roman_lines": [line["text"] for line in lines if line["script"] == "roman"],
-        "urdu_lines": [line["text"] for line in lines if line["script"] == "ur"],
-        "hindi_lines": [line["text"] for line in lines if line["script"] == "hi"],
+        "language": verse["language"],
+        "completeness": verse["completeness"],
+        "roman_lines": lines["roman"],
+        "urdu_lines": lines["ur"],
+        "hindi_lines": lines["hi"],
+        "lines": lines,
+        "poet_id": author["person_id"] if author else None,
         "poet_name": author["person_name"] if author else None,
         "attribution_status": author["status"] if author else None,
+        "work_id": work.get("id"),
         "work_title": work.get("title"),
+        "position": work.get("position"),
         "role": work.get("role"),
         "radif": work.get("radif"),
         "motifs": [{"slug": item["slug"], "label": item["label"]} for item in verse_motifs(conn, verse_id)],
@@ -772,3 +855,428 @@ def dashboard_stats(conn: Connection) -> dict:
         "overview": overview, "channels": channels, "scripts": scripts, "coverage": coverage,
         "attribution": attribution, "top_poets": top_poets, "top_motifs": top_motifs, "most_loved": most_loved,
     }
+
+
+# Poem-first and mehfil-first reading
+
+def excerpt(text: str | None, limit: int = 180) -> str | None:
+    if not text or len(text) <= limit:
+        return text
+    cut = text[:limit].rsplit(" ", 1)[0].rstrip(" ,;:—-")
+    return cut + "…"
+
+
+def require_work(conn: Connection, work_id: str) -> Row:
+    row = conn.execute(f"SELECT {WORK_FIELDS} FROM work WHERE id = ?", (work_id,)).fetchone()
+    if row is None:
+        raise NotFound(f"Work {work_id} was not found")
+    return row
+
+
+def work_poet(conn: Connection, work_id: str) -> dict | None:
+    """The poet credited first on most of a work's verses."""
+    row = conn.execute("""
+        SELECT authorship.person_id FROM work_verse
+        JOIN authorship ON authorship.verse_id = work_verse.verse_id AND priority = 1
+        WHERE work_id = ? GROUP BY authorship.person_id
+        ORDER BY count(*) DESC, min(work_verse.position), authorship.person_id LIMIT 1
+    """, (work_id,)).fetchone()
+    return person_capsule(conn, row["person_id"]) if row else None
+
+
+def work_recordings(conn: Connection, work_id: str) -> list[dict]:
+    recordings = rows(conn, """
+        SELECT recording.id AS recording_id, recording.title, recording.url, recording.provider,
+               recording.external_id, recording.duration_ms, performance.id AS performance_id,
+               person.name AS performer, performance.date, performance.venue,
+               count(occurrence.id) AS occurrence_count, min(occurrence.start_ms) AS first_start_ms
+        FROM occurrence
+        JOIN recording ON recording.id = occurrence.recording_id
+        JOIN performance ON performance.id = recording.performance_id
+        JOIN person ON person.id = performance.performer_id
+        WHERE occurrence.verse_id IN (SELECT verse_id FROM work_verse WHERE work_id = :work)
+           OR occurrence.callback_work_id = :work
+        GROUP BY recording.id ORDER BY occurrence_count DESC, recording.rowid
+    """, {"work": work_id})
+    for recording in recordings:
+        recording["first_timestamp_label"] = timestamp_label(recording["first_start_ms"])
+    return recordings
+
+
+def poet_brief(capsule: dict | None) -> dict | None:
+    return {key: capsule[key] for key in ("id", "name", "takhallus")} if capsule else None
+
+
+def list_works(conn: Connection) -> list[dict]:
+    works = rows(conn, f"""
+        SELECT {WORK_FIELDS}, (SELECT count(*) FROM work_verse WHERE work_id = work.id) AS verse_count
+        FROM work ORDER BY title COLLATE NOCASE, id
+    """)
+    for work in works:
+        work["story_excerpt"] = excerpt(work.pop("story"))
+        work["poet"] = poet_brief(work_poet(conn, work["id"]))
+        work["recordings"] = work_recordings(conn, work["id"])
+        work["recording_count"] = len(work["recordings"])
+        first = conn.execute("""
+            SELECT verse.id, verse.preferred_reading_id, verse.completeness, verse.language, position, role
+            FROM work_verse JOIN verse ON verse.id = verse_id WHERE work_id = ? ORDER BY position LIMIT 1
+        """, (work["id"],)).fetchone()
+        work["preview"] = None if first is None else {
+            "verse_id": first["id"], "position": first["position"], "role": first["role"],
+            "language": first["language"], "completeness": first["completeness"],
+            "lines": reading_lines(conn, first["preferred_reading_id"]),
+        }
+    return works
+
+
+def get_work(conn: Connection, work_id: str) -> dict:
+    work = dict(require_work(conn, work_id))
+    placements = conn.execute(
+        "SELECT verse_id, position, role FROM work_verse WHERE work_id = ? ORDER BY position", (work_id,)
+    ).fetchall()
+    verses = []
+    for placement in placements:
+        verse = get_verse(conn, placement["verse_id"], siblings=False)
+        # A verse can sit in more than one work; report its place in this one.
+        verse.update(position=placement["position"], role=placement["role"])
+        verses.append(verse)
+    recordings = work_recordings(conn, work_id)
+    return work | {
+        "poet": work_poet(conn, work_id),
+        "verse_count": len(verses),
+        "recording_count": len(recordings),
+        "recordings": recordings,
+        "verses": verses,
+    }
+
+
+def recording_voices(conn: Connection, recording_id: str) -> tuple[dict, list[dict]]:
+    """Distinct poets and languages heard in a recording, and the works it is built on."""
+    poets: dict[str, dict] = {}
+    languages: dict[str, dict] = {}
+    unattributed = 0
+    for row in conn.execute("""
+        SELECT occurrence.verse_id, verse.language, authorship.person_id, person.name, person.takhallus
+        FROM occurrence JOIN verse ON verse.id = occurrence.verse_id
+        LEFT JOIN authorship ON authorship.verse_id = verse.id AND authorship.priority = 1
+        LEFT JOIN person ON person.id = authorship.person_id
+        WHERE occurrence.recording_id = ? ORDER BY occurrence.seq
+    """, (recording_id,)):
+        language = languages.setdefault(row["language"], {"language": row["language"], "occurrence_count": 0})
+        language["occurrence_count"] += 1
+        if row["person_id"] is None:
+            unattributed += 1
+            continue
+        poet = poets.setdefault(row["person_id"], {
+            "id": row["person_id"], "name": row["name"], "takhallus": row["takhallus"],
+            "occurrence_count": 0, "verse_ids": set(), "languages": [],
+        })
+        poet["occurrence_count"] += 1
+        poet["verse_ids"].add(row["verse_id"])
+        if row["language"] not in poet["languages"]:
+            poet["languages"].append(row["language"])
+    for poet in poets.values():
+        poet["verse_count"] = len(poet.pop("verse_ids"))
+    anchors = rows(conn, """
+        SELECT work.id, work.title, work.form, work.language, min(occurrence.seq) AS first_seq,
+               min(occurrence.start_ms) AS first_start_ms, count(occurrence.id) AS occurrence_count
+        FROM occurrence JOIN work_verse ON work_verse.verse_id = occurrence.verse_id
+        JOIN work ON work.id = work_verse.work_id
+        WHERE occurrence.recording_id = ? GROUP BY work.id ORDER BY first_seq
+    """, (recording_id,))
+    for anchor in anchors:
+        anchor["poet"] = poet_brief(work_poet(conn, anchor["id"]))
+        anchor["first_timestamp_label"] = timestamp_label(anchor["first_start_ms"])
+    voices = {
+        "poets": list(poets.values()), "languages": list(languages.values()),
+        "unattributed_count": unattributed,
+    }
+    return voices, anchors
+
+
+RECORDING_FIELDS = """
+    SELECT recording.id, recording.title, recording.url, recording.provider, recording.external_id,
+           recording.duration_ms, performance.id AS performance_id, performance.title AS performance_title,
+           performance.performer_id, person.name AS performer, performance.date, performance.venue,
+           performance.notes
+    FROM recording JOIN performance ON performance.id = recording.performance_id
+    JOIN person ON person.id = performance.performer_id
+"""
+
+
+def list_recordings(conn: Connection) -> list[dict]:
+    recordings = rows(conn, RECORDING_FIELDS + " ORDER BY recording.rowid")
+    for recording in recordings:
+        counts = conn.execute("""
+            SELECT count(*) AS occurrences, count(DISTINCT verse_id) AS verses FROM occurrence WHERE recording_id = ?
+        """, (recording["id"],)).fetchone()
+        voices, anchors = recording_voices(conn, recording["id"])
+        recording.update(
+            duration_label=timestamp_label(recording["duration_ms"]),
+            occurrence_count=counts["occurrences"], verse_count=counts["verses"],
+            poets=[{"id": poet["id"], "name": poet["name"]} for poet in voices["poets"]],
+            languages=[language["language"] for language in voices["languages"]],
+            anchor_works=[{"id": work["id"], "title": work["title"]} for work in anchors],
+        )
+    return recordings
+
+
+def get_recording(conn: Connection, recording_id: str) -> dict:
+    recording = conn.execute(RECORDING_FIELDS + " WHERE recording.id = ?", (recording_id,)).fetchone()
+    if recording is None:
+        raise NotFound(f"Recording {recording_id} was not found")
+    recording = dict(recording)
+    voices, anchors = recording_voices(conn, recording_id)
+    occurrences = rows(conn, """
+        SELECT occurrence.id AS occurrence_id, occurrence.verse_id, occurrence.reading_id,
+               reading.kind AS reading_kind, seq, role, start_ms, end_ms, note, bayaan, bayaan_ms, movement,
+               sung_lines, callback_work_id, parent_occurrence_id,
+               (SELECT title FROM work WHERE work.id = callback_work_id) AS callback_work_title
+        FROM occurrence LEFT JOIN reading ON reading.id = occurrence.reading_id
+        WHERE recording_id = ? ORDER BY seq
+    """, (recording_id,))
+    verses: dict[str, VerseDetail] = {}
+    for occurrence in occurrences:
+        verse_id = occurrence["verse_id"]
+        if verse_id not in verses:
+            verses[verse_id] = get_verse(conn, verse_id, siblings=False)
+        occurrence.update(
+            timestamp_label=timestamp_label(occurrence["start_ms"]),
+            bayaan_label=timestamp_label(occurrence["bayaan_ms"]),
+            verse=verses[verse_id],
+        )
+    return recording | {
+        "duration_label": timestamp_label(recording["duration_ms"]),
+        "voices": voices,
+        "anchor_works": anchors,
+        "occurrence_count": len(occurrences),
+        "occurrences": occurrences,
+    }
+
+
+def require_person(conn: Connection, person_id: str) -> dict:
+    row = conn.execute(
+        "SELECT id FROM person WHERE id = ? OR name = ? COLLATE NOCASE ORDER BY id != ? LIMIT 1",
+        (person_id, person_id, person_id),
+    ).fetchone()
+    if row is None:
+        raise NotFound(f"Person {person_id} was not found")
+    return person_capsule(conn, row["id"])
+
+
+def get_person(conn: Connection, person_id: str) -> dict:
+    person = require_person(conn, person_id)
+    person_id = person["id"]
+    works = rows(conn, f"""
+        SELECT {WORK_FIELDS}, count(DISTINCT work_verse.verse_id) AS verse_count
+        FROM work JOIN work_verse ON work_verse.work_id = work.id
+        JOIN authorship ON authorship.verse_id = work_verse.verse_id AND priority = 1 AND person_id = ?
+        GROUP BY work.id ORDER BY title COLLATE NOCASE, work.id
+    """, (person_id,))
+    for work in works:
+        work["story_excerpt"] = excerpt(work.pop("story"))
+    verse_ids = [row["verse_id"] for row in conn.execute("""
+        SELECT authorship.verse_id FROM authorship JOIN verse ON verse.id = authorship.verse_id
+        LEFT JOIN work_verse ON work_verse.verse_id = verse.id
+        LEFT JOIN work ON work.id = work_verse.work_id
+        WHERE person_id = ? AND priority = 1
+        GROUP BY verse.id
+        ORDER BY min(work.title) IS NULL, min(work.title) COLLATE NOCASE, min(work_verse.position),
+                 verse.created_at, verse.rowid
+    """, (person_id,))]
+    other_claims = rows(conn, """
+        SELECT claim.verse_id, claim.status, claim.relation, claim.rationale FROM claim
+        WHERE person_id = ? AND NOT EXISTS (
+            SELECT 1 FROM authorship WHERE authorship.verse_id = claim.verse_id
+            AND authorship.priority = 1 AND authorship.person_id = claim.person_id
+        ) ORDER BY claim.rowid
+    """, (person_id,))
+    for claim in other_claims:
+        claim["verse"] = get_summary(conn, claim["verse_id"])
+    performances = rows(conn, """
+        SELECT recording.id AS recording_id, recording.title, recording.url, performance.date, performance.venue,
+               (SELECT count(*) FROM occurrence WHERE recording_id = recording.id) AS occurrence_count
+        FROM recording JOIN performance ON performance.id = recording.performance_id
+        WHERE performance.performer_id = ? ORDER BY recording.rowid
+    """, (person_id,))
+    return person | {
+        "verse_count": len(verse_ids),
+        "works": works,
+        "verses": [get_summary(conn, verse_id) for verse_id in verse_ids],
+        "other_claims": other_claims,
+        "performances": performances,
+    }
+
+
+def get_lexeme(conn: Connection, lexeme_id: str) -> dict:
+    lexeme = conn.execute("SELECT * FROM lexeme WHERE id = ?", (lexeme_id,)).fetchone()
+    if lexeme is None:
+        raise NotFound(f"Lexeme {lexeme_id} was not found")
+    spans_by_verse = defaultdict(list)
+    for span in rows(conn, """
+        SELECT verse_lexeme.verse_id, verse_lexeme.reading_id, verse_lexeme.line_no, verse_lexeme.script,
+               start_char, end_char, sense_id, reading.kind AS reading_kind,
+               substr(reading_line.text, start_char + 1, end_char - start_char) AS text
+        FROM verse_lexeme JOIN verse ON verse.id = verse_lexeme.verse_id
+        JOIN reading ON reading.id = verse_lexeme.reading_id
+        JOIN reading_line ON reading_line.reading_id = verse_lexeme.reading_id
+            AND reading_line.line_no = verse_lexeme.line_no AND reading_line.script = verse_lexeme.script
+        WHERE lexeme_id = ?
+        ORDER BY verse.created_at, verse.rowid, reading.rowid, verse_lexeme.line_no, verse_lexeme.script, start_char
+    """, (lexeme_id,)):
+        spans_by_verse[span.pop("verse_id")].append(span)
+    concordance = []
+    for verse_id, spans in spans_by_verse.items():
+        concordance.append(get_summary(conn, verse_id) | {"spans": spans})
+    return dict(lexeme) | {
+        "aliases": rows(conn, "SELECT script, text FROM lexeme_alias WHERE lexeme_id = ? ORDER BY script, text",
+                        (lexeme_id,)),
+        "senses": rows(conn, "SELECT id, gloss, notes FROM sense WHERE lexeme_id = ? ORDER BY rowid", (lexeme_id,)),
+        "verse_count": len(concordance),
+        "poets": sorted({verse["poet_name"] for verse in concordance if verse["poet_name"]}),
+        "verses": concordance,
+    }
+
+
+def primary_recording(conn: Connection, verse_id: str) -> dict | None:
+    """The recording where a verse is heard in the fullest context, for opening it as a mehfil."""
+    row = conn.execute("""
+        SELECT recording.id, recording.title, occurrence.id AS occurrence_id, occurrence.start_ms
+        FROM occurrence JOIN recording ON recording.id = occurrence.recording_id
+        WHERE occurrence.verse_id = ?
+        ORDER BY (SELECT count(*) FROM occurrence other WHERE other.recording_id = recording.id) DESC,
+                 recording.rowid, occurrence.seq LIMIT 1
+    """, (verse_id,)).fetchone()
+    return dict(row) if row else None
+
+
+# Edits
+
+def motif_slug(label: str) -> tuple[str, str]:
+    label = label.strip().lstrip("#").strip()
+    slug = re.sub(r"[\W_]+", "-", label.casefold()).strip("-")
+    if not slug:
+        raise ValueError("Motifs must contain a letter or number")
+    return slug, label
+
+
+def add_verse_motif(conn: Connection, verse_id: str, label: str) -> list[dict]:
+    require_verse(conn, verse_id)
+    slug, label = motif_slug(label)
+    attach_motif(conn, verse_id, slug, label)
+    return verse_motifs(conn, verse_id)
+
+
+def remove_verse_motif(conn: Connection, verse_id: str, slug: str) -> None:
+    require_verse(conn, verse_id)
+    removed = conn.execute("""
+        DELETE FROM verse_motif WHERE verse_id = ? AND motif_id = (SELECT id FROM motif WHERE slug = ?)
+    """, (verse_id, slug)).rowcount
+    if not removed:
+        raise NotFound(f"Motif {slug} is not attached to verse {verse_id}")
+
+
+def update_interpretation(conn: Connection, interpretation_id: str, changes: dict) -> dict:
+    current = conn.execute("SELECT verse_id FROM interpretation WHERE id = ?", (interpretation_id,)).fetchone()
+    if current is None:
+        raise NotFound(f"Interpretation {interpretation_id} was not found")
+    fields = {key: changes[key] for key in ("kind", "body", "author") if key in changes}
+    if fields:
+        assignments = ", ".join(f"{key} = :{key}" for key in fields)
+        conn.execute(f"UPDATE interpretation SET {assignments} WHERE id = :id", fields | {"id": interpretation_id})
+        record_event(conn, current["verse_id"], "annotate")
+    return dict(conn.execute(
+        "SELECT id, verse_id, kind, body, author, created_at FROM interpretation WHERE id = ?", (interpretation_id,)
+    ).fetchone())
+
+
+def delete_interpretation(conn: Connection, interpretation_id: str) -> None:
+    if not conn.execute("DELETE FROM interpretation WHERE id = ?", (interpretation_id,)).rowcount:
+        raise NotFound(f"Interpretation {interpretation_id} was not found")
+
+
+WORK_EDITABLE = ("title", "form", "language", "radif", "qafiya_family", "behr", "story", "source_url")
+
+
+def update_work(conn: Connection, work_id: str, changes: dict) -> dict:
+    require_work(conn, work_id)
+    fields = {key: changes[key] for key in WORK_EDITABLE if key in changes}
+    for key in ("title", "form", "language"):
+        if key in fields and not (fields[key] or "").strip():
+            raise ValueError(f"The work {key} cannot be blank")
+    if fields:
+        assignments = ", ".join(f"{key} = :{key}" for key in fields)
+        conn.execute(f"UPDATE work SET {assignments} WHERE id = :id", fields | {"id": work_id})
+    return get_work(conn, work_id)
+
+
+def compact_work_positions(conn: Connection, work_id: str) -> None:
+    ordered = conn.execute(
+        "SELECT verse_id FROM work_verse WHERE work_id = ? ORDER BY position", (work_id,)
+    ).fetchall()
+    if not ordered:
+        return
+    conn.execute("UPDATE work_verse SET position = position + 1000000 WHERE work_id = ?", (work_id,))
+    for idx, row in enumerate(ordered, start=1):
+        conn.execute("UPDATE work_verse SET position = ? WHERE work_id = ? AND verse_id = ?",
+                     (idx, work_id, row["verse_id"]))
+
+
+def seat_verse(conn: Connection, work_id: str, verse_id: str, position: int | None, role: str | None) -> None:
+    """Place a verse in a work at exact 1-based position, keeping all positions densely numbered 1..N."""
+    existing = conn.execute(
+        "SELECT position, role, source_id FROM work_verse WHERE work_id = ? AND verse_id = ?", (work_id, verse_id)
+    ).fetchone()
+    role = role or (existing["role"] if existing else "body")
+    source_id = existing["source_id"] if existing else None
+    ordered = [
+        row["verse_id"] for row in conn.execute(
+            "SELECT verse_id FROM work_verse WHERE work_id = ? ORDER BY position", (work_id,)
+        ).fetchall()
+        if row["verse_id"] != verse_id
+    ]
+    if existing:
+        conn.execute("DELETE FROM work_verse WHERE work_id = ? AND verse_id = ?", (work_id, verse_id))
+    target_pos = position if position is not None else (existing["position"] if existing else len(ordered) + 1)
+    insert_at = max(0, min(target_pos - 1, len(ordered)))
+    ordered.insert(insert_at, verse_id)
+    conn.execute("UPDATE work_verse SET position = position + 1000000 WHERE work_id = ?", (work_id,))
+    for idx, vid in enumerate(ordered, start=1):
+        if vid == verse_id:
+            conn.execute(
+                "INSERT INTO work_verse (work_id, verse_id, position, role, source_id) VALUES (?, ?, ?, ?, ?)",
+                (work_id, verse_id, idx, role, source_id),
+            )
+        else:
+            conn.execute("UPDATE work_verse SET position = ? WHERE work_id = ? AND verse_id = ?",
+                         (idx, work_id, vid))
+
+
+def update_verse(conn: Connection, verse_id: str, changes: dict) -> VerseDetail:
+    require_verse(conn, verse_id)
+    for key in ("language", "completeness"):
+        if changes.get(key) is not None:
+            conn.execute(f"UPDATE verse SET {key} = ? WHERE id = ?", (changes[key], verse_id))
+    position, role = changes.get("position"), changes.get("role")
+    old_works = [row["work_id"] for row in conn.execute("SELECT work_id FROM work_verse WHERE verse_id = ?", (verse_id,))]
+    target = None
+    if changes.get("work_id"):
+        target = require_work(conn, changes["work_id"])["id"]
+    elif changes.get("work_title") and changes["work_title"].strip():
+        target = ensure_work(conn, changes["work_title"].strip(), None)
+    elif "work_id" in changes and changes["work_id"] is None:
+        conn.execute("DELETE FROM work_verse WHERE verse_id = ?", (verse_id,))
+        for old_work in old_works:
+            compact_work_positions(conn, old_work)
+    elif position is not None or role is not None:
+        target = verse_work(conn, verse_id).get("id")
+        if target is None:
+            raise ValueError("Attach the verse to a work before setting its position or role")
+    if target:
+        # Moving a verse takes it out of any other work and compacts those source works.
+        conn.execute("DELETE FROM work_verse WHERE verse_id = ? AND work_id != ?", (verse_id, target))
+        for old_work in old_works:
+            if old_work != target:
+                compact_work_positions(conn, old_work)
+        seat_verse(conn, target, verse_id, position, role)
+    return get_verse(conn, verse_id)
