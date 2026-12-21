@@ -46,6 +46,12 @@ function append(node, children) {
   return node;
 }
 
+/** Safe replacement for Element.replaceChildren that drops null/false/undefined instead of rendering "null". */
+function setChildren(node, ...children) {
+  node.replaceChildren();
+  return append(node, children);
+}
+
 /** Only http(s) URLs are ever placed into href attributes. */
 function safeUrl(raw) {
   if (!raw) return null;
@@ -730,12 +736,12 @@ async function route() {
   const token = ++routeToken;
   const main = $main();
   main.classList.toggle('wide', WIDE_VIEWS.has(known ? view : 'today'));
-  main.replaceChildren(loading());
+  setChildren(main, loading());
   const isCurrent = () => token === routeToken;
   try {
     await render(main, { arg, params, isCurrent });
   } catch (err) {
-    if (isCurrent()) main.replaceChildren(errorState(err, route));
+    if (isCurrent()) setChildren(main, errorState(err, route));
   }
   if (isCurrent() && !params.has('keep-scroll')) window.scrollTo({ top: 0 });
 }
@@ -802,8 +808,8 @@ function createReader({ entries, buildRow, hashFor = null, jumpFor = null, onSel
     const entry = byKey.get(state.key);
     if (!entry) return;
     const y = body.scrollTop;
-    top.replaceChildren(diveBar(entry, reader));
-    body.replaceChildren(verseDive(entry, reader));
+    setChildren(top, diveBar(entry, reader));
+    setChildren(body, verseDive(entry, reader));
     body.scrollTop = keepScroll ? y : 0;
   };
 
@@ -1053,8 +1059,8 @@ function diveCouplet(entry, shape, reader) {
     const chosen = readings.find((r) => r.id === reader.state.reading.get(entry.key)) || null;
     const base = readings.find((r) => r.id === defaultId) || shape.full;
     const against = chosen ? (chosen.id === base?.id ? readings.find((r) => r.id !== chosen.id) : base) : null;
-    holder.replaceChildren(coupletView(verse, { occ, shape, reading: chosen, against, interactive: !chosen, focus: reader.state.lexeme, size: 'large' }));
-    note.replaceChildren();
+    setChildren(holder, coupletView(verse, { occ, shape, reading: chosen, against, interactive: !chosen, focus: reader.state.lexeme, size: 'large' }));
+    setChildren(note);
     if (chosen && against) {
       append(note, ['Words marked ', el('mark', { class: 'diff', text: 'like this' }), ` differ from “${readingLabel(against, readings)}”.`]);
       if (chosen.source_label) append(note, [' Source: ', chosen.source_label, '.']);
@@ -1168,8 +1174,8 @@ function marginBlock(verse) {
 
   const drawEarlier = () => {
     const notes = personal();
-    if (!notes.length) { earlier.replaceChildren(); return; }
-    earlier.replaceChildren(el('details', { class: 'earlier-notes' },
+    if (!notes.length) { setChildren(earlier); return; }
+    setChildren(earlier, el('details', { class: 'earlier-notes' },
       el('summary', { text: `${notes.length} earlier ${notes.length === 1 ? 'note' : 'notes'}` }),
       el('ul', { class: 'note-list' }, notes.map((n) => el('li', {},
         n.created_at ? el('span', { class: 'note-date', text: fmtDate(n.created_at) }) : null,
@@ -1500,7 +1506,7 @@ async function renderToday(main, ctx, preloaded = null) {
   if (!isCurrent()) return;
   const verse = data?.verse;
   if (!verse) {
-    main.replaceChildren(el('div', { class: 'page narrow' },
+    setChildren(main, el('div', { class: 'page narrow' },
       el('p', { class: 'quiet-state', text: 'Your Bayāz is still empty — the first page is waiting.' }),
       el('p', { class: 'center' }, el('a', { class: 'btn primary', href: '#/capture', text: 'Capture your first verse' }))));
     return;
@@ -1589,7 +1595,7 @@ function mountWork(main, work, { selectVerse = null, explicit = false, banner = 
   if (!entries.length) spine.append(el('p', { class: 'quiet-state', text: 'No verses in this poem yet.' }));
   reader.bindSpine(spine);
 
-  main.replaceChildren(readerLayout(reader, banner, workHead(work), spine));
+  setChildren(main, readerLayout(reader, banner, workHead(work), spine));
   if (entries.length) startReader(reader, selectVerse, { explicit, lexeme });
 }
 
@@ -1765,8 +1771,8 @@ function mountMehfil(main, rec, { selectOcc = null, selectVerse = null, explicit
     groupNodes.forEach((g) => { g.node.hidden = !g.keys.some((k) => visible.includes(k)); });
     const anchor = anchors.find((a) => a.id === mode);
     anchorLink.hidden = !anchor;
-    if (anchor) anchorLink.replaceChildren(el('a', { href: `#/work/${encodeURIComponent(anchor.id)}` }, `Read “${anchor.title}” as a whole poem →`));
-    else anchorLink.replaceChildren();
+    if (anchor) setChildren(anchorLink, el('a', { href: `#/work/${encodeURIComponent(anchor.id)}` }, `Read “${anchor.title}” as a whole poem →`));
+    else setChildren(anchorLink);
     reader.setOrder(visible);
   };
 
@@ -1802,7 +1808,7 @@ function mountMehfil(main, rec, { selectOcc = null, selectVerse = null, explicit
     modeSeg ? el('div', { class: 'mehfil-controls' }, modeSeg, anchorLink) : null,
     voicePills);
 
-  main.replaceChildren(readerLayout(reader, banner, head, spine), player.bar);
+  setChildren(main, readerLayout(reader, banner, head, spine), player.bar);
   player.mount();
 
   let key = selectOcc && reader.entry(selectOcc) ? selectOcc : null;
@@ -1896,7 +1902,7 @@ function mehfilPlayer(rec, occs, vclass, onPick) {
     playBtn.classList.toggle('primary', !active);
     playBtn.classList.toggle('ghost', active);
     playBtn.classList.toggle('small', active);
-    playBtn.replaceChildren(active ? '↺ ' : '▶ Listen at ', tsText);
+    setChildren(playBtn, active ? '↺ ' : '▶ Listen at ', tsText);
     playBtn.title = active ? 'Jump player to the selected verse’s timestamp' : 'Start listening from this verse';
     videoBtn.hidden = !active;
     videoBtn.setAttribute('aria-pressed', String(active && showVideo));
@@ -1913,7 +1919,7 @@ function mehfilPlayer(rec, occs, vclass, onPick) {
     tsText.textContent = o.timestamp_label || fmtSeconds((o.start_ms || 0) / 1000);
     const first = readingMap(quoteShape(o.verse, o).sung);
     const line = first.roman.find(Boolean) || first.hi.find(Boolean) || first.ur.find(Boolean) || '';
-    label.replaceChildren(el('span', { class: `dot ${vclass(o)}`, 'aria-hidden': 'true' }),
+    setChildren(label, el('span', { class: `dot ${vclass(o)}`, 'aria-hidden': 'true' }),
       el('span', { class: 'player-line', text: line }),
       el('span', { class: 'player-who', text: o.verse?.poet?.name || 'Unattributed' }));
     external.href = timestampedUrl({ url: rec.url, start_ms: o.start_ms }) || safeUrl(rec.url) || '#';
@@ -2007,7 +2013,7 @@ function mountStandalone(main, verse, { banner = null, todayId = null, explicit 
     el('p', { class: 'eyebrow', text: ['A single verse', langName(verse.language)].filter(Boolean).join(' · ') }),
     el('h1', { class: 'work-title' }, poetLink(poet || (poetOf(verse) ? { name: poetOf(verse) } : null))),
     capsuleLine(poet) ? el('p', { class: 'work-poet' }, el('span', { class: 'capsule-line', text: capsuleLine(poet) })) : null);
-  main.replaceChildren(readerLayout(reader, banner, head, spine));
+  setChildren(main, readerLayout(reader, banner, head, spine));
   startReader(reader, verse.id, { explicit, lexeme });
 }
 
@@ -2047,7 +2053,7 @@ async function renderLibrary(main, { params, isCurrent }) {
   const poetSelect = el('select', { 'aria-label': 'Poet' }, el('option', { value: '', text: 'All poets' }));
   const results = el('div', {}, loading('Gathering the shelves…'));
 
-  main.replaceChildren(
+  setChildren(main, 
     el('header', { class: 'view-head' },
       el('h1', { class: 'view-title', text: 'Library' }),
       el('p', { class: 'view-sub', text: 'Whole poems and whole mehfils first. Search by sound or script, or follow a motif, to find single couplets.' })),
@@ -2071,7 +2077,7 @@ async function renderLibrary(main, { params, isCurrent }) {
     syncHash();
     const shelf = filtering() ? 'verses' : state.shelf;
     shelfSeg.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.shelf === shelf)));
-    results.replaceChildren(loading(state.q ? 'Listening for matches…' : 'Gathering the shelves…'));
+    setChildren(results, loading(state.q ? 'Listening for matches…' : 'Gathering the shelves…'));
     try {
       let content;
       if (filtering() || shelf === 'verses') content = await verseResults(state);
@@ -2087,9 +2093,9 @@ async function renderLibrary(main, { params, isCurrent }) {
           : [el('p', { class: 'quiet-state' }, 'No poems yet. ', el('a', { href: '#/capture', text: 'Capture a verse →' }))];
       }
       if (mine !== reqToken || !isCurrent()) return;
-      results.replaceChildren(...content);
+      setChildren(results, ...content);
     } catch (err) {
-      if (mine === reqToken) results.replaceChildren(errorState(err, refresh));
+      if (mine === reqToken) setChildren(results, errorState(err, refresh));
     }
   };
 
@@ -2204,7 +2210,7 @@ async function renderPoet(main, { arg, isCurrent }) {
   const others = p.other_claims || [];
   const variants = (p.variants || []).map((v) => (typeof v === 'string' ? v : v?.name || v?.text)).filter(Boolean);
 
-  main.replaceChildren(
+  setChildren(main, 
     el('header', { class: 'view-head poet-head' },
       el('p', { class: 'eyebrow', text: [p.tradition, p.verse_count ? `${p.verse_count} verses` : null].filter(Boolean).join(' · ') || 'Person' }),
       el('h1', { class: 'view-title', text: p.name }),
@@ -2240,7 +2246,7 @@ async function renderWord(main, { arg, isCurrent }) {
   const verses = lx.verses || [];
   const aliases = (lx.aliases || []).map((a) => a?.text || a).filter(Boolean);
   const senses = (lx.senses || []).filter((s) => s.gloss || s.notes);
-  main.replaceChildren(
+  setChildren(main, 
     el('a', { class: 'back-link', href: '#/lughat', text: '← Glossary' }),
     el('header', { class: 'word-head' },
       el('div', { class: 'word-headwords' },
@@ -2297,17 +2303,17 @@ async function renderLughat(main, { params, isCurrent }) {
       return hay.some((h) => h.includes(fq));
     });
     if (!items.length) {
-      list.replaceChildren(el('p', { class: 'quiet-state', text: 'Your glossary is empty. Words gather here as you annotate verses.' }));
+      setChildren(list, el('p', { class: 'quiet-state', text: 'Your glossary is empty. Words gather here as you annotate verses.' }));
       return;
     }
-    if (!shown.length) { list.replaceChildren(el('p', { class: 'quiet-state', text: 'No word matches that.' })); return; }
-    list.replaceChildren(
+    if (!shown.length) { setChildren(list, el('p', { class: 'quiet-state', text: 'No word matches that.' })); return; }
+    setChildren(list, 
       el('p', { class: 'result-count', text: `${shown.length} ${shown.length === 1 ? 'word' : 'words'}` }),
       el('ul', { class: 'lughat-list' }, shown.map(lughatEntry)));
   };
   input.addEventListener('input', debounce(draw, 120));
 
-  main.replaceChildren(
+  setChildren(main, 
     el('header', { class: 'view-head' },
       el('h1', { class: 'view-title', text: 'Glossary' }),
       el('p', { class: 'view-sub', text: 'Look up a word, its meaning and the couplets where it appears.' })),
@@ -2330,10 +2336,10 @@ function lughatEntry(lx) {
     loaded = true;
     try {
       const full = await api(`/lughat/${encodeURIComponent(lx.id)}`);
-      holder.replaceChildren(el('ul', { class: 'verse-cards compact' }, (full.verses || []).map((v) => verseCard(v, { spans: v.spans || [] }))));
+      setChildren(holder, el('ul', { class: 'verse-cards compact' }, (full.verses || []).map((v) => verseCard(v, { spans: v.spans || [] }))));
     } catch (err) {
       loaded = false;
-      holder.replaceChildren(errorState(err));
+      setChildren(holder, errorState(err));
     }
   });
   return el('li', { class: 'lughat-entry' },
@@ -2383,7 +2389,7 @@ function authorFinder(verse, post, reload, research) {
       : 'No close matches yet. Try another distinctive line or add a source below.';
     summary.textContent = matches.length ? `Find the poet · ${matches.length} source match${matches.length === 1 ? '' : 'es'}` : 'Find the poet';
     status.textContent = [note, research.notice].filter(Boolean).join(' ');
-    results.replaceChildren(...matches.map((m) => {
+    setChildren(results, ...matches.map((m) => {
       const partial = m.line_numbers.length < Math.max(...lines.map((l) => l.line_no));
       const samples = lines.filter((l) => l.script === m.script && m.line_numbers.includes(l.line_no));
       const saved = verse.claims.some((c) => c.person_name === m.person_name && c.evidence.some((e) =>
@@ -2478,10 +2484,10 @@ async function renderChannels(main, { arg, isCurrent }) {
 
   const draw = (items) => {
     if (!items.length) {
-      list.replaceChildren(el('p', { class: 'quiet-state', text: 'No channels saved yet — add one below to browse its recordings.' }));
+      setChildren(list, el('p', { class: 'quiet-state', text: 'No channels saved yet — add one below to browse its recordings.' }));
       return;
     }
-    list.replaceChildren(el('ul', { class: 'channel-list' }, items.map((ch) => channelCard(ch, { open: arg !== null && String(ch.id) === String(arg) }))));
+    setChildren(list, el('ul', { class: 'channel-list' }, items.map((ch) => channelCard(ch, { open: arg !== null && String(ch.id) === String(arg) }))));
   };
 
   const addForm = inlineForm('+ Add YouTube channel', () => [
@@ -2502,7 +2508,7 @@ async function renderChannels(main, { arg, isCurrent }) {
     toast('Channel saved.');
   }, 'Save channel');
 
-  main.replaceChildren(
+  setChildren(main, 
     el('header', { class: 'view-head' },
       el('h1', { class: 'view-title', text: 'Channels' }),
       el('p', { class: 'view-sub', text: 'Saved YouTube channels — wander their recordings and collect a verse with its subtitles.' })),
@@ -2571,7 +2577,7 @@ function channelCard(ch, { open = false } = {}) {
   const loadVideos = async (refresh) => {
     const mine = ++reqToken;
     loaded = true;
-    panel.replaceChildren(loading(refresh ? 'Asking YouTube for the latest uploads…' : 'Gathering videos…'));
+    setChildren(panel, loading(refresh ? 'Asking YouTube for the latest uploads…' : 'Gathering videos…'));
     try {
       const res = await api(`/channels/${encodeURIComponent(ch.id)}/videos?refresh=${refresh ? 'true' : 'false'}&limit=500`);
       if (mine !== reqToken) return;
@@ -2590,7 +2596,7 @@ function channelCard(ch, { open = false } = {}) {
         const needle = normTitle(q).trim();
         const shown = needle ? rows.filter((r) => r.key.includes(needle)) : rows;
         countLabel.textContent = needle ? `${fmtCount(shown.length)} of ${noun(rows.length)}` : noun(rows.length);
-        listWrap.replaceChildren(shown.length
+        setChildren(listWrap, shown.length
           ? el('ul', { class: 'video-list' }, shown.map((r) => r.node))
           : el('p', { class: 'empty-line', text: `No video titles match “${q.trim()}”.` }));
       };
@@ -2601,7 +2607,7 @@ function channelCard(ch, { open = false } = {}) {
         oninput: debounce((e) => applyFilter(e.target.value), 120),
       }) : null;
 
-      panel.replaceChildren(
+      setChildren(panel, 
         el('div', { class: 'videos-head' }, countLabel, refreshBtn),
         filter,
         items.length
@@ -2610,7 +2616,7 @@ function channelCard(ch, { open = false } = {}) {
       if (items.length) applyFilter('');
     } catch (err) {
       if (mine !== reqToken) return;
-      panel.replaceChildren(errorState(err, () => loadVideos(refresh)));
+      setChildren(panel, errorState(err, () => loadVideos(refresh)));
     }
   };
 
@@ -2823,7 +2829,7 @@ async function renderStats(main, { isCurrent }) {
   const draw = () => {
     const ov = data?.overview || {};
     const channels = Array.isArray(data?.channels) ? data.channels : [];
-    body.replaceChildren(
+    setChildren(body, 
       channelProgressSection(ov, channels, syncOne),
       storehouseSection(ov),
       coverageSection(ov, data?.scripts || {}, data?.coverage || {}, data?.attribution || []),
@@ -2831,7 +2837,7 @@ async function renderStats(main, { isCurrent }) {
     main.querySelectorAll('[data-sync]').forEach((b) => { b.disabled = busy; });
   };
 
-  main.replaceChildren(
+  setChildren(main, 
     el('header', { class: 'view-head stats-head' },
       el('div', { class: 'stats-head-text' },
         el('h1', { class: 'view-title', text: 'Archive & Channels' }),
@@ -3077,7 +3083,7 @@ function youtubeInspector(form, { initialUrl = '' } = {}) {
     status.className = 'yt-status';
     status.textContent = 'Reading YouTube details & subtitles via yt-dlp…';
     status.hidden = false;
-    result.replaceChildren();
+    setChildren(result);
     try {
       const data = await api('/youtube/inspect', { method: 'POST', body: { url: raw } });
       current = data;
@@ -3086,7 +3092,7 @@ function youtubeInspector(form, { initialUrl = '' } = {}) {
       status.textContent = segs.length
         ? `${segs.length} subtitle cues${folded ? ` · ${folded} repeats or partial lines folded` : ''}`
         : 'No human subtitles found. Use the video details and enter the verse below.';
-      result.replaceChildren(videoSummary(data, () => applyDetails(data)));
+      setChildren(result, videoSummary(data, () => applyDetails(data)));
       if (segs.length) result.append(subtitlePicker(data, segs));
     } catch (err) {
       status.className = 'yt-status form-error';
@@ -3154,7 +3160,7 @@ function youtubeInspector(form, { initialUrl = '' } = {}) {
         const hay = normTitle(indices.flatMap((i) => [segs[i].hi, segs[i].ur, segs[i].en, segs[i].timestamp_label]).join('\n'));
         return { li, box, seg, hay, indices };
       });
-      list.replaceChildren(...rows.map((r) => r.li));
+      setChildren(list, ...rows.map((r) => r.li));
       applyFilter();
     };
     list.addEventListener('change', sync);
@@ -3223,7 +3229,7 @@ function youtubeInspector(form, { initialUrl = '' } = {}) {
   fetchBtn.addEventListener('click', inspect);
   urlInput.addEventListener('input', () => {
     status.hidden = true;
-    result.replaceChildren();
+    setChildren(result);
   });
   urlInput.addEventListener('keydown', (ev) => {
     if (ev.key === 'Enter') { ev.preventDefault(); inspect(); }
@@ -3392,7 +3398,7 @@ async function renderCapture(main, { params } = {}) {
   const ytUrl = params?.get('yt') || '';
   const inspector = youtubeInspector(form, { initialUrl: ytUrl });
 
-  main.replaceChildren(
+  setChildren(main, 
     el('header', { class: 'view-head' },
       el('h1', { class: 'view-title', text: 'Capture' }),
       el('p', { class: 'view-sub', text: 'Catch the verse while it is still ringing — details can wait.' })),
