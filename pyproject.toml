@@ -22,5 +22,8 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["backend/bayaz"]
 
+[tool.hatch.build.targets.wheel.force-include]
+"web" = "bayaz/web"
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -10,6 +10,8 @@ dist/
 build/
 
 # Local databases & backups
+.env
+.env.*
 data/
 *.db
 *.db-shm
@@ -17,6 +19,7 @@ data/
 *.sqlite
 *.sqlite3
 *.jsonl
+bayaz-backup*.md
 
 # OS / Editor
 .DS_Store

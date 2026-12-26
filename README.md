@@ -1,39 +1,51 @@
-# Bayāz (بیاض)
+# Bayāz · بیاض
 
-A quiet, local-first storehouse for collecting, understanding, and revisiting Urdu/Persian ghazals, Sufi qawwalis, and Bhakti/folk mystic poetry (*ash'aar*, *dohas*, *kafis*, *bhajans*).
+A poetry and listening notebook for Urdu and Persian ghazals, qawwali, and Bhakti verse. Keep the whole poem, the moment a singer changed a line, and your own reading together on your computer.
 
-## Quickstart
+[Explore a couplet and try the setup guide](https://stilltrying.io/bayaz/) · [Agent instructions](SKILL.md)
 
-```bash
-cd ~/projects/bayaz
-uv sync
-uv run bayaz seed      # Seeds 15 verified verses + The Dream Journey & Ajab Shahar channels
-uv run bayaz serve     # Opens the quiet reading room at http://127.0.0.1:8742
+## Set up with any coding agent
+
+Paste this line into a coding agent that can run commands on your computer.
+
+```text
+Set up https://github.com/deven367/bayaz on this computer using its SKILL.md, verify it works, and open my local notebook.
 ```
 
-## Reading a verse
+The agent installs a reusable `bayaz start` command, checks the local app and opens it. No account or API key is needed.
 
-Bayāz shows **Devanagari, Roman transliteration, then English meaning** when available. The header’s **Urdu script** switch remembers your choice on this device. Urdu stays visible when it is the only script. Open **Glossary** to search by spelling or English meaning.
+## Run it yourself
 
-Run `uv run bayaz seed` again on an older notebook to add missing Devanagari text and the English meaning for the Raziuddin verse. The new Devanagari lines are editorial transliterations of the starter readings. Your own captures use the scripts and meanings you supply.
+With [uv](https://docs.astral.sh/uv/getting-started/installation/) installed, run this in a terminal or PowerShell.
 
-## Features
+```sh
+uvx --python 3.14 --from https://github.com/deven367/bayaz/archive/refs/heads/master.zip bayaz start
+```
 
-- **Quiet Reading Room (`Today · Library · Glossary · Channels · Stats · Capture`)**: warm paper-and-ink light mode + obsidian dark mode, local `Noto Nastaliq Urdu` & Devanagari typography, zero external CDNs.
-- **Multi-Script & Phonetic Search**: searches Roman Urdu (`der haram`, `deewane`, `kadam`, `aaina`), Urdu Nastaliq (`دیر و حرم`), and Devanagari (`चदरिया`, `कबीरा`) via SQLite FTS5 + phonetic reranking.
-- **Poem vs. Performance**: supports multiple readings (*As sung / As published* diff highlight), evidence-backed attribution claims (`accepted` / `disputed` / `traditional`), dual *Ishq-e-Haqiqi* & *Ishq-e-Majazi* readings, and timestamped recording links.
-- **YouTube imports** use local `yt-dlp` to fetch credits and human-authored Hindi, Urdu and English subtitles from channels such as **The Dream Journey** and **ajab shahar - kabir project**.
-- **Portable Ownership**: SQLite (WAL + FTS5) stored at `~/.local/share/bayaz/bayaz.db` (override via `BAYAZ_DB_PATH`) with lossless JSONL export/import and readable Markdown export.
+Open [127.0.0.1:8742](http://127.0.0.1:8742/) and leave the terminal running. Press Ctrl+C to stop. Run the same command to return. For a permanent installation, follow [the install step](SKILL.md).
+
+On first launch, Bayāz creates a notebook with 37 verses and two channel bookmarks. It skips the sample collection if a database already exists. Use `serve` instead of `start` to begin with a blank notebook.
+
+## Inside the notebook
+
+- **Read a whole poem.** Pick a verse on Today or browse the Library. Switch on Urdu alongside Devanagari, Roman transliteration and English meanings. Select an underlined word to see its definition.
+- **Follow a performance.** In a *mehfil* (a musical gathering), switch between the order sung on stage and the original poem. Jump to the moment a singer borrows another poet’s line.
+- **Search by ear.** Try `der haram`, `दैर` or `دیر و حرم`. Phonetic matching helps when you remember the sound but are unsure of the spelling.
+- **Keep your own copy.** The Export menu offers a readable Markdown notebook or a full JSONL archive you can restore.
+
+## Your data
+
+Bayāz stores your library in SQLite at `~/.local/share/bayaz/bayaz.db`. Set `BAYAZ_DB_PATH` to choose another file. The app has no login, so keep it on the default loopback address. Keep exports private because they include your notes.
+
+Reading and local searches work offline after installation. Playback, imports and external poet lookups contact the respective services. Install [yt-dlp](https://github.com/yt-dlp/yt-dlp#installation) on your PATH for YouTube imports and channel sync.
 
 ## Collect from YouTube
 
-Open **Stats → Browse videos → Inspect & collect** or paste a link in **Capture**. **Add to Bayāz** saves the visible lines as one entry. Tick specific lines to save just those, even across searches. Use **Edit before saving** to correct a credit or add notes.
+Open **Stats → Browse videos → Inspect & collect** or paste a link in **Capture**. The **Add** button saves the visible lines as one entry. Tick specific lines to save just those, even across searches. Use **Edit before saving** to correct a credit or add notes.
 
 Bayāz groups repeated lines and partial captions in first-sung order. **Show all cues** lets you choose a particular rendition. Direct Add keeps timestamps for repeated selections and reopens the existing entry if you add the same lines from the same upload again. English subtitles supply the meaning. If only a translation is available, enter the original verse in the editor.
 
 Performer credits come from the description, artist metadata or title. An uncredited video stays playable under **Unknown performer** and does not count as a named artist in Stats.
-
-**High-priority upgrade planned** — The [performance timeline](docs/architecture.md#performance-timeline-for-multi-poet-recordings) will let you split one recording into individually searchable verses, review each poet’s credit and keep every repeat timestamp.
 
 ## Find the poet
 
@@ -41,7 +53,17 @@ Open **Find the poet** on a saved entry. It opens automatically after YouTube im
 
 Each result links to its source and shows the lines it matched. Close wording, shared refrains and quoted verses can point to different authors. Check the source before saving. New credits start as suggestions. A partial match stays with the cited lines so one poet does not receive credit for an entire medley. Review saved sources under **Attribution & evidence**.
 
-## CLI Commands
+## From a source checkout
+
+```sh
+git clone https://github.com/deven367/bayaz.git
+cd bayaz
+uv run --locked bayaz start
+```
+
+Run the following commands from the checkout. With a persistent install, replace `uv run bayaz` with `bayaz`.
+
+## CLI commands
 
 ```bash
 uv run bayaz today                                        # Today's stable resurfaced verse
@@ -62,7 +84,7 @@ uv run bayaz import bayaz-backup.jsonl                    # Restore into a fresh
 ## Development & Tests
 
 ```bash
-uv run pytest -v
+uv run --locked pytest -v
 ```
 
-See [docs/architecture.md](docs/architecture.md) for the full architectural blueprint.
+See [docs/architecture.md](docs/architecture.md) for the design notes and roadmap.

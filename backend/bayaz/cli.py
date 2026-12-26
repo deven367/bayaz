@@ -28,7 +28,10 @@ def parser() -> argparse.ArgumentParser:
     inspect = commands.add_parser("yt", help="Inspect a YouTube video and its manual subtitles")
     inspect.add_argument("url")
 
-    serve = commands.add_parser("serve", help="Run the local web app")
+    start = commands.add_parser("start", help="Start the local app with sample verses on first use")
+    start.set_defaults(host="127.0.0.1")
+    start.add_argument("--port", type=int, default=8742)
+    serve = commands.add_parser("serve", help="Run the web app without adding sample verses")
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8742)
 
@@ -166,12 +169,16 @@ def print_dashboard(result: dict) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
-    if args.command == "serve":
-        import uvicorn
-
-        uvicorn.run("bayaz.app:app", host=args.host, port=args.port)
-        return 0
     try:
+        if args.command in {"start", "serve"}:
+            import uvicorn
+
+            if args.command == "start" and not db_path().exists():
+                with database() as conn:
+                    count = load_seed(conn)
+                print(f"Started a new notebook with {count} verses.", flush=True)
+            uvicorn.run("bayaz.app:app", host=args.host, port=args.port)
+            return 0
         if args.command == "yt":
             video = youtube.inspect_video(args.url)
             with database() as conn:
