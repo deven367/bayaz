@@ -11,7 +11,7 @@ Work on the computer where the user wants to read. A remote sandbox's localhost 
 2. **Install once.** If `uv` is missing, use [Astral's installation instructions](https://docs.astral.sh/uv/getting-started/installation/) for the user's OS. Install Bayāz in a user-level tool environment. This also lets uv fetch Python 3.14 if needed.
 
    ```sh
-   uv tool install --python 3.14 https://github.com/deven367/bayaz/archive/refs/heads/master.zip
+   uv tool install --python 3.14 bayaz
    ```
 
    If the shell cannot find `bayaz`, use the executable in the directory printed by `uv tool dir --bin` (`bayaz.exe` on Windows). Avoid replacing an unrelated command.

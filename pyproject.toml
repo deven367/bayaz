@@ -2,12 +2,20 @@
 name = "bayaz"
 version = "0.1.0"
 description = "A local-first Urdu poetry and listening notebook"
+readme = "README.md"
+authors = [{ name = "Deven Mistry" }]
 requires-python = ">=3.14"
+keywords = ["urdu", "poetry", "ghazal", "qawwali", "notebook", "local-first"]
 dependencies = [
     "fastapi>=0.115",
     "pydantic>=2.10",
     "uvicorn>=0.34",
 ]
+
+[project.urls]
+Homepage = "https://stilltrying.io/bayaz/"
+Repository = "https://github.com/deven367/bayaz"
+Issues = "https://github.com/deven367/bayaz/issues"
 
 [project.scripts]
 bayaz = "bayaz.cli:main"
@@ -18,6 +26,17 @@ dev = ["httpx>=0.28", "pytest>=8.4"]
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "/backend/bayaz",
+    "/web",
+    "/tests",
+    "/README.md",
+    "/SKILL.md",
+    "/uv.lock",
+]
+exclude = ["__pycache__"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["backend/bayaz"]
