@@ -1,0 +1,86 @@
+name: Publish to PyPI
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+
+      - name: Install Python
+        run: uv python install 3.14
+
+      - name: Run tests
+        run: uv run --locked pytest -v
+
+      - name: Build sdist and wheel
+        run: uv build
+
+      - name: Smoke-test wheel and sdist installs outside the checkout
+        run: |
+          set -euo pipefail
+          smoke() {
+            local label="$1" artifact="$2" port="$3"
+            local root="$RUNNER_TEMP/smoke-$label"
+            mkdir -p "$root"
+            uv venv "$root/venv" --python 3.14
+            uv pip install --python "$root/venv/bin/python" "$artifact"
+            cd "$root"
+            "$root/venv/bin/bayaz" --help
+            "$root/venv/bin/python" -I -c "
+          import sys
+          from pathlib import Path
+          from bayaz import config, db
+          prefix = Path(sys.prefix).resolve()
+          web = config.web_dir().resolve()
+          assert web.is_relative_to(prefix), web
+          assert (web / 'index.html').is_file(), web
+          assert db.MIGRATIONS.resolve().is_relative_to(prefix), db.MIGRATIONS
+          assert sorted(db.MIGRATIONS.glob('*.sql')), db.MIGRATIONS
+          print('assets ok:', web, db.MIGRATIONS)
+          "
+            BAYAZ_DB_PATH="$root/data/bayaz.db" "$root/venv/bin/bayaz" start --port "$port" &
+            local pid=$!
+            for _ in $(seq 1 30); do
+              curl -fsS "http://127.0.0.1:$port/api/stats" >/dev/null 2>&1 && break
+              sleep 1
+            done
+            curl -fsS "http://127.0.0.1:$port/" -o "$root/index.html"
+            grep -q "Bayāz" "$root/index.html"
+            curl -fsS "http://127.0.0.1:$port/api/stats" | "$root/venv/bin/python" -I -c "import json, sys; stats = json.load(sys.stdin); assert stats['verses'] == 37, stats; print('stats ok:', stats['verses'], 'verses')"
+            kill "$pid"
+            wait "$pid" || true
+            cd "$GITHUB_WORKSPACE"
+          }
+          smoke wheel "$(ls "$GITHUB_WORKSPACE"/dist/*.whl)" 18742
+          smoke sdist "$(ls "$GITHUB_WORKSPACE"/dist/*.tar.gz)" 18743
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/bayaz
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+      - uses: pypa/gh-action-pypi-publish@release/v1

@@ -2,7 +2,7 @@
 
 A poetry and listening notebook for Urdu and Persian ghazals, qawwali, and Bhakti verse. Keep the whole poem, the moment a singer changed a line, and your own reading together on your computer.
 
-[Explore a couplet and try the setup guide](https://stilltrying.io/bayaz/) · [Agent instructions](SKILL.md)
+[Explore a couplet and try the setup guide](https://stilltrying.io/bayaz/) · [Agent instructions](https://github.com/deven367/bayaz/blob/master/SKILL.md)
 
 ## Set up with any coding agent
 
@@ -19,10 +19,10 @@ The agent installs a reusable `bayaz start` command, checks the local app and op
 With [uv](https://docs.astral.sh/uv/getting-started/installation/) installed, run this in a terminal or PowerShell.
 
 ```sh
-uvx --python 3.14 --from https://github.com/deven367/bayaz/archive/refs/heads/master.zip bayaz start
+uvx --python 3.14 bayaz start
 ```
 
-Open [127.0.0.1:8742](http://127.0.0.1:8742/) and leave the terminal running. Press Ctrl+C to stop. Run the same command to return. For a permanent installation, follow [the install step](SKILL.md).
+Open [127.0.0.1:8742](http://127.0.0.1:8742/) and leave the terminal running. Press Ctrl+C to stop. Run the same command to return. For a permanent installation, follow [the install step](https://github.com/deven367/bayaz/blob/master/SKILL.md).
 
 On first launch, Bayāz creates a notebook with 37 verses and two channel bookmarks. It skips the sample collection if a database already exists. Use `serve` instead of `start` to begin with a blank notebook.
 
@@ -87,4 +87,4 @@ uv run bayaz import bayaz-backup.jsonl                    # Restore into a fresh
 uv run --locked pytest -v
 ```
 
-See [docs/architecture.md](docs/architecture.md) for the design notes and roadmap.
+See [docs/architecture.md](https://github.com/deven367/bayaz/blob/master/docs/architecture.md) for the design notes and roadmap.
