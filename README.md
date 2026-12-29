@@ -19,7 +19,7 @@ The agent installs a reusable `bayaz start` command, checks the local app and op
 With [uv](https://docs.astral.sh/uv/getting-started/installation/) installed, run this in a terminal or PowerShell.
 
 ```sh
-uvx --python 3.14 bayaz start
+uvx bayaz start
 ```
 
 Open [127.0.0.1:8742](http://127.0.0.1:8742/) and leave the terminal running. Press Ctrl+C to stop. Run the same command to return. For a permanent installation, follow [the install step](https://github.com/deven367/bayaz/blob/master/SKILL.md).

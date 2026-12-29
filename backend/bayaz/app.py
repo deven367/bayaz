@@ -49,7 +49,7 @@ class ChannelInput(YouTubeInput):
 
 
 def create_app(db_path: str | Path | None = None, static_dir: str | Path | None = None) -> FastAPI:
-    api = FastAPI(title="Bayāz (بیاض)", version="0.1.0")
+    api = FastAPI(title="Bayāz (بیاض)", version="0.1.1")
 
     def connection() -> Iterator[Connection]:
         with database(db_path) as conn:
