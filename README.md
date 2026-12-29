@@ -1,5 +1,9 @@
 # Bayāz · بیاض
 
+[![CI](https://github.com/deven367/bayaz/actions/workflows/ci.yml/badge.svg)](https://github.com/deven367/bayaz/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/bayaz)](https://pypi.org/project/bayaz/)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)](pyproject.toml)
+
 A poetry and listening notebook for Urdu and Persian ghazals, qawwali, and Bhakti verse. Keep the whole poem, the moment a singer changed a line, and your own reading together on your computer.
 
 [Explore a couplet and try the setup guide](https://stilltrying.io/bayaz/) · [Agent instructions](https://github.com/deven367/bayaz/blob/master/SKILL.md)
