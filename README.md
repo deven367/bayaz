@@ -1,5 +1,9 @@
 # Bayāz · بیاض
 
+[![CI](https://github.com/deven367/bayaz/actions/workflows/ci.yml/badge.svg)](https://github.com/deven367/bayaz/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/bayaz)](https://pypi.org/project/bayaz/)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)](pyproject.toml)
+
 A poetry and listening notebook for Urdu and Persian ghazals, qawwali, and Bhakti verse. Keep the whole poem, the moment a singer changed a line, and your own reading together on your computer.
 
 [Explore a couplet and try the setup guide](https://stilltrying.io/bayaz/) · [Agent instructions](https://github.com/deven367/bayaz/blob/master/SKILL.md)
@@ -19,7 +23,7 @@ The agent installs a reusable `bayaz start` command, checks the local app and op
 With [uv](https://docs.astral.sh/uv/getting-started/installation/) installed, run this in a terminal or PowerShell.
 
 ```sh
-uvx --python 3.14 bayaz start
+uvx bayaz start
 ```
 
 Open [127.0.0.1:8742](http://127.0.0.1:8742/) and leave the terminal running. Press Ctrl+C to stop. Run the same command to return. For a permanent installation, follow [the install step](https://github.com/deven367/bayaz/blob/master/SKILL.md).

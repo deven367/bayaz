@@ -8,10 +8,10 @@ description: Install, start, and verify the Bayāz poetry and listening notebook
 Work on the computer where the user wants to read. A remote sandbox's localhost won't open on their PC. Use their normal account. Bayāz runs locally without a separate hosting service, API key, or login.
 
 1. **Check for an existing copy.** If Bayāz is already running on `http://127.0.0.1:8742/`, verify it as below and reopen it. Reuse a working `bayaz start` command or run `uv run --locked bayaz start` inside an existing checkout. Leave unrelated programs and any existing notebook in place.
-2. **Install once.** If `uv` is missing, use [Astral's installation instructions](https://docs.astral.sh/uv/getting-started/installation/) for the user's OS. Install Bayāz in a user-level tool environment. This also lets uv fetch Python 3.14 if needed.
+2. **Install once.** If `uv` is missing, use [Astral's installation instructions](https://docs.astral.sh/uv/getting-started/installation/) for the user's OS. Install Bayāz in a user-level tool environment. This also lets uv fetch a compatible Python (3.11+) if needed.
 
    ```sh
-   uv tool install --python 3.14 bayaz
+   uv tool install bayaz
    ```
 
    If the shell cannot find `bayaz`, use the executable in the directory printed by `uv tool dir --bin` (`bayaz.exe` on Windows). Avoid replacing an unrelated command.

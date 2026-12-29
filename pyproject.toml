@@ -1,6 +1,6 @@
 [project]
 name = "bayaz"
-version = "0.1.0"
+version = "0.1.1"
 description = "A local-first Urdu poetry and listening notebook"
 readme = "README.md"
 authors = [{ name = "Deven Mistry" }]
