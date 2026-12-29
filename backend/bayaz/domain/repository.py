@@ -1,10 +1,14 @@
+from __future__ import annotations
+
 from collections import defaultdict
 from datetime import datetime, timezone
 import json
 import re
 from sqlite3 import Connection, Row
-from typing import TypedDict
 from uuid import uuid4
+
+# Pydantic needs typing_extensions.TypedDict for response models on Python < 3.12.
+from typing_extensions import TypedDict
 
 from .. import youtube
 from ..db import atomic
