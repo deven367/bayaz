@@ -11,6 +11,9 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      # Pin every uv command to Python 3.14 so release builds stay on one minor series.
+      UV_PYTHON: "3.14"
     steps:
       - uses: actions/checkout@v4
 
@@ -40,6 +43,7 @@ jobs:
           import sys
           from pathlib import Path
           from bayaz import config, db
+          assert sys.version_info.releaselevel == 'final', sys.version_info
           prefix = Path(sys.prefix).resolve()
           web = config.web_dir().resolve()
           assert web.is_relative_to(prefix), web

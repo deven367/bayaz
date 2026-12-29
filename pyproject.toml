@@ -4,12 +4,21 @@ version = "0.1.0"
 description = "A local-first Urdu poetry and listening notebook"
 readme = "README.md"
 authors = [{ name = "Deven Mistry" }]
-requires-python = ">=3.14"
+requires-python = ">=3.11"
 keywords = ["urdu", "poetry", "ghazal", "qawwali", "notebook", "local-first"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+]
 dependencies = [
-    "fastapi>=0.115",
-    "pydantic>=2.10",
-    "uvicorn>=0.34",
+    "fastapi>=0.118.3",
+    "pydantic>=2.12",
+    "typing-extensions>=4.14.1",
+    "uvicorn>=0.38",
 ]
 
 [project.urls]
